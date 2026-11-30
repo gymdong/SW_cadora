@@ -8,10 +8,11 @@
 import { BrowserWindow, WebContentsView, session, shell, type Session, type WebContents } from 'electron';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
-import { basename, extname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { DownloadDone, Rect, TabInfo } from '../shared/bridge';
 import { launchEnv } from './apps';
 import { browserShortcut, nextZoom, type ZoomDir } from './browser-keys';
+import { DownloadPaths, sanitizeFileName } from './download-path';
 import { emit } from './events';
 import { isExternalHttpUrl } from './security';
 import { newId, type StoredTab, type WorkspaceManager } from './workspaces';
@@ -31,24 +32,12 @@ interface WsBrowser {
 /** 웹 페이지에 허용하는 권한. 나머지(카메라·마이크·위치·알림·MIDI 등)는 거부한다. */
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
 
-function sanitizeFileName(name: string): string {
-  // eslint-disable-next-line no-control-regex
-  const s = basename(String(name)).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/^[. ]+|[. ]+$/g, '');
-  return s.slice(0, 180) || 'download';
-}
-
-function uniquePath(dir: string, fileName: string): string {
-  const ext = extname(fileName);
-  const stem = fileName.slice(0, fileName.length - ext.length);
-  let p = join(dir, fileName);
-  for (let i = 1; existsSync(p) && i < 1000; i++) p = join(dir, `${stem} (${i})${ext}`);
-  return p;
-}
 
 export class BrowserManager {
   private readonly ws = new Map<string, WsBrowser>();
   private readonly configured = new WeakSet<Session>();
   private readonly downloads = new Map<string, DownloadDone[]>();
+  private readonly downloadPaths = new DownloadPaths();
   private shown: { wsId: string; bounds: Rect } | null = null;
   private persistTimer: NodeJS.Timeout | null = null;
 
@@ -79,9 +68,10 @@ export class BrowserManager {
       const cur = this.workspaces.has(wsId) ? this.workspaces.get(wsId) : null;
       if (!cur) return item.cancel();
       mkdirSync(cur.downloadDir, { recursive: true });
-      const target = uniquePath(cur.downloadDir, sanitizeFileName(item.getFilename()));
+      const target = this.downloadPaths.reserve(cur.downloadDir, sanitizeFileName(item.getFilename()));
       item.setSavePath(target);
       item.once('done', (_e, state) => {
+        this.downloadPaths.release(target); // 성공·취소·실패 모두 이름 잡아 둔 것을 푼다
         if (state !== 'completed') return;
         const d: DownloadDone = { wsId, fileName: basename(target), savedTo: target, at: new Date().toISOString() };
         const list = this.downloads.get(wsId) ?? [];
