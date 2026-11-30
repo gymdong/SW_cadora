@@ -1,6 +1,10 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import { PROTOCOL_VERSION } from '@cadora/protocol';
 import type { CadoraBridge, CadoraEventName } from '../shared/bridge';
+import { splitForIpc } from '../shared/ipc-chunks';
+
+// main은 터미널 입력을 메시지 하나에 65,536자까지만 받는다(ipc.ts). 긴 붙여넣기는 나눠 보낸다(IPC가 순서를 지킨다).
+const TERMINAL_WRITE_CHUNK = 32768;
 
 // 샌드박스 preload는 electron 등 일부 모듈만 require할 수 있다.
 // 그래서 @cadora/* 같은 워크스페이스 코드는 빌드 때 이 파일 안에 함께 묶인다(electron-vite).
@@ -66,7 +70,9 @@ const bridge: CadoraBridge = {
   terminal: {
     open: (wsId) => call('terminal:open', wsId),
     list: (wsId) => call('terminal:list', wsId),
-    write: (termId, data) => ipcRenderer.send('cadora:terminal:write', termId, data),
+    write: (termId, data) => {
+      for (const part of splitForIpc(data, TERMINAL_WRITE_CHUNK)) ipcRenderer.send('cadora:terminal:write', termId, part);
+    },
     resize: (termId, cols, rows) => ipcRenderer.send('cadora:terminal:resize', termId, cols, rows),
     close: (termId) => call('terminal:close', termId),
     backlog: (termId) => call('terminal:backlog', termId),
