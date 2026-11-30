@@ -7,6 +7,7 @@ param(
   [int]$ClickY = -1,
   [int]$VKey = 0,
   [int]$Scan = 0,
+  [int]$SysKey = 0,
   [switch]$Activate,
   [switch]$Deactivate,
   [string]$Shot = ''
@@ -55,6 +56,11 @@ if ($ClickX -ge 0) {
 if ($VKey -ne 0) {
   [void][CadoraPost]::PostMessage($h, 0x0100, [IntPtr]$VKey, [IntPtr](1 -bor ($Scan -shl 16)))                              # WM_KEYDOWN
   [void][CadoraPost]::PostMessage($h, 0x0101, [IntPtr]$VKey, [IntPtr]([int64]1 -bor ($Scan -shl 16) -bor (3 -shl 30)))      # WM_KEYUP
+}
+if ($SysKey -ne 0) {
+  # Alt 같은 시스템 키 하나를 눌렀다 뗀다(WM_SYSKEYDOWN/UP). Alt만 눌렀다 떼면 Electron은 숨은 메뉴 줄을 보였다 숨긴다.
+  [void][CadoraPost]::PostMessage($h, 0x0104, [IntPtr]$SysKey, [IntPtr](1 -bor (0x38 -shl 16) -bor (1 -shl 29)))
+  [void][CadoraPost]::PostMessage($h, 0x0105, [IntPtr]$SysKey, [IntPtr]([int64]1 -bor (0x38 -shl 16) -bor (1 -shl 29) -bor (3 -shl 30)))
 }
 if ($Shot) {
   # 웹 뷰(네이티브)까지 합친 창 모습. 다른 창에 가려져 있어도 창 내용만 찍는다(PW_RENDERFULLCONTENT).

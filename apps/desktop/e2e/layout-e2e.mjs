@@ -282,18 +282,17 @@ try {
   check('시연 화면 VS Code 버튼 → 가짜 폴더 없이 VS Code만 실행', vs2.length === 2 && vs2[1].args.length === 0, vs2.map((x) => x.args));
   await click(c, '[data-act="real-sim-off"]');
 
-  // ── 6. 설치판 보안: 숨은 기본 메뉴가 없어 개발자 도구·앱 화면 새로고침 단축키가 듣지 않는다 ──
-  if (packaged) {
-    await c.ev(`window.__cadoraMarker = 42, true`);
-    const before = (await targets()).length;
-    await key(c, 'I', 'KeyI', 73, 2 | 8);
-    await key(c, 'r', 'KeyR', 82, 2);
-    await key(c, 'F5', 'F5', 116);
-    await sleep(1200);
-    const after = await targets();
-    check('설치판: Ctrl+Shift+I로 개발자 도구가 열리지 않음', after.length === before && !after.some((t) => /devtools/i.test(t.url)), after.map((t) => t.url.slice(0, 60)));
-    check('설치판: Ctrl+R·F5로 앱 화면이 새로고침되지 않음', (await c.ev(`window.__cadoraMarker`)) === 42, '');
-  } else skip('설치판 메뉴 점검', '개발 빌드는 개발자 도구용 기본 메뉴를 쓴다');
+  // ── 6. 설치판 보안: 앱 메뉴가 없다(숨은 메뉴의 단축키로 개발자 도구·새로고침을 열 수 없다) ──
+  // CDP로 보낸 키는 메뉴 단축키까지 가지 않아서 증거가 되지 않는다. 대신 Alt를 실제 Windows 메시지로 눌렀다 뗀다:
+  // 메뉴가 있으면(개발 빌드, autoHideMenuBar) 메뉴 줄이 나타나 화면 높이가 줄고, 메뉴가 없으면(설치판) 그대로다.
+  const h0 = await c.ev('innerHeight');
+  const altOk = post(['-Activate', '-SysKey', '18']);
+  await sleep(800);
+  const h1 = await c.ev('innerHeight');
+  if (packaged) check('설치판: 앱 메뉴 없음 — Alt를 눌러도 메뉴 줄이 생기지 않음(숨은 메뉴 단축키 없음)', altOk === 'OK' && h1 === h0, { altOk, h0, h1 });
+  else check('개발 빌드(대조군): 기본 메뉴가 있어 Alt를 누르면 메뉴 줄이 생김', altOk === 'OK' && h1 < h0, { altOk, h0, h1 });
+  if (h1 < h0) { post(['-SysKey', '18']); await sleep(600); }
+  post(['-Deactivate']);
 
   check('화면 예외 없음', c.errs.length === 0, c.errs.slice(0, 3));
 
