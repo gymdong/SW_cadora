@@ -43,7 +43,8 @@ export function browserShortcut(i: KeyInput, where: 'page' | 'app'): BrowserShor
   if (where === 'page' && i.key === 'F5' && !mod && !i.alt) return 'reload';
   if (!mod || i.alt) return null;
   if (i.key === '=' || i.key === '+' || i.code === 'Equal' || i.code === 'NumpadAdd') return 'zoom-in';
-  if (i.key === '-' || i.key === '_' || i.code === 'Minus' || i.code === 'NumpadSubtract') return 'zoom-out';
+  // Ctrl+Shift+−(Ctrl+_)는 가로채지 않는다: 터미널(bash·Claude Code 입력)에서 실행 취소로 쓴다.
+  if (!i.shift && (i.key === '-' || i.code === 'Minus' || i.code === 'NumpadSubtract')) return 'zoom-out';
   if (!i.shift && (i.key === '0' || i.code === 'Digit0' || i.code === 'Numpad0')) return 'zoom-reset';
   if (where === 'page' && !i.shift && (i.key === 'r' || i.key === 'R' || i.code === 'KeyR')) return 'reload';
   return null;

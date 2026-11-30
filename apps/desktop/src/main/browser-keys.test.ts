@@ -42,6 +42,12 @@ describe('브라우저 단축키', () => {
     expect(browserShortcut(key('r', 'KeyR', { control: true }), 'app')).toBeNull();
   });
 
+  it('Ctrl+Shift+−(Ctrl+_)는 터미널 실행 취소에 쓰이므로 가로채지 않는다', () => {
+    expect(browserShortcut(key('_', 'Minus', { control: true, shift: true }), 'app')).toBeNull();
+    expect(browserShortcut(key('_', 'Minus', { control: true, shift: true }), 'page')).toBeNull();
+    expect(browserShortcut(key('-', 'NumpadSubtract', { control: true }), 'app')).toBe('zoom-out');
+  });
+
   it('나머지 키(Esc·Ctrl+C·Alt 조합·글자)는 가로채지 않는다', () => {
     for (const k of [key('Escape', 'Escape'), key('c', 'KeyC', { control: true }), key('=', 'Equal', { control: true, alt: true }), key('a', 'KeyA'), key('0', 'Digit0'), key('r', 'KeyR', { control: true, shift: true })]) {
       expect(browserShortcut(k, 'page')).toBeNull();
