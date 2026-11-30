@@ -913,7 +913,7 @@
           <button class="icon-btn" data-act="real-zoom" data-z="in" ${cur ? '' : 'disabled'} aria-label="확대">+</button></span>
         <button class="btn sm" data-act="real-tab-new" title="새 탭">${ico('plus', 13)}새 탭</button>
         ${focus ? '' : `<button class="btn sm" data-act="real-ext" ${cur ? '' : 'disabled'} title="로그인이 막히는 서비스는 이 워크스페이스 전용 Edge 프로필로 열어요">Edge 프로필로</button>`}
-        <button class="btn sm ${focus ? 'primary' : ''}" data-act="real-web-focus" data-real-focus-btn title="${focus ? '원래 화면으로 (F11 · Esc)' : '웹페이지만 크게 보기 (F11)'}">${ico(focus ? 'shrink' : 'expand', 13)}${focus ? '원래대로' : '크게 보기'}</button></div>`;
+        <button class="btn sm ${focus ? 'primary' : ''}" data-act="real-web-focus" data-real-focus-btn title="${focus ? '원래 화면으로 (F11)' : '웹페이지만 크게 보기 (F11)'}">${ico(focus ? 'shrink' : 'expand', 13)}${focus ? '원래대로' : '크게 보기'}</button></div>`;
     const page = T.tabs.length
       ? '<div class="rpage" data-real-slot="page"></div>'
       : `<div class="rpage"><div class="blank">${ico('lock', 26)}<b>이 워크스페이스 전용 브라우저</b><span>여기서 로그인해도 다른 워크스페이스에는 영향이 없어요. 위 주소창에 주소를 넣어 보세요.</span></div></div>`;
@@ -926,7 +926,7 @@
         ${terms.length ? '<div class="rterm-slot" data-real-slot="term"></div>' : '<div class="rterm-empty">터미널이 없어요. + PowerShell로 여세요.</div>'}</div>`;
     if (focus) {
       return `<div class="home rhome focus" data-real-focus>
-        <div class="tabbar">${strip}<span class="sync">${esc(w.name)} · 웹페이지만 보는 중 (F11 · Esc로 돌아가기)</span></div>
+        <div class="tabbar">${strip}<span class="sync">${esc(w.name)} · 웹페이지만 보는 중 · F11이나 [원래대로]로 돌아가요</span></div>
         <div class="browser">${nav}${page}</div></div>`;
     }
     return `<div class="home rhome">${head}
