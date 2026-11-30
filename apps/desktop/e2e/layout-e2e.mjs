@@ -63,7 +63,10 @@ const appEnv = {
 };
 delete appEnv.ELECTRON_RUN_AS_NODE;
 function launch() {
-  const args = packaged ? [`--remote-debugging-port=${PORT}`] : [appDir, `--remote-debugging-port=${PORT}`];
+  // 시험 창이 사용자의 다른 창에 가려지면 Chromium이 창 가림을 계산해 웹 뷰를 hidden으로 만든다(visibilityState).
+  // 이 시험은 Cadora가 웹 뷰를 보이고 숨기는 동작만 보므로, 창 배치에 따라 흔들리지 않게 그 계산을 끈다.
+  const common = [`--remote-debugging-port=${PORT}`, '--disable-features=CalculateNativeWinOcclusion'];
+  const args = packaged ? common : [appDir, ...common];
   return spawn(exe, args, { env: appEnv, stdio: 'ignore' });
 }
 async function targets() { try { return await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json(); } catch { return []; } }
