@@ -8,7 +8,8 @@ param(
   [int]$VKey = 0,
   [int]$Scan = 0,
   [switch]$Activate,
-  [switch]$Deactivate
+  [switch]$Deactivate,
+  [string]$Shot = ''
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
@@ -24,6 +25,8 @@ public static class CadoraPost {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   public static IntPtr Find(uint want) {
     IntPtr best = IntPtr.Zero; long bestArea = 0;
     EnumWindows((h, l) => {
@@ -52,6 +55,18 @@ if ($ClickX -ge 0) {
 if ($VKey -ne 0) {
   [void][CadoraPost]::PostMessage($h, 0x0100, [IntPtr]$VKey, [IntPtr](1 -bor ($Scan -shl 16)))                              # WM_KEYDOWN
   [void][CadoraPost]::PostMessage($h, 0x0101, [IntPtr]$VKey, [IntPtr]([int64]1 -bor ($Scan -shl 16) -bor (3 -shl 30)))      # WM_KEYUP
+}
+if ($Shot) {
+  # 웹 뷰(네이티브)까지 합친 창 모습. 다른 창에 가려져 있어도 창 내용만 찍는다(PW_RENDERFULLCONTENT).
+  Add-Type -AssemblyName System.Drawing
+  $r = New-Object CadoraPost+RECT
+  [void][CadoraPost]::GetWindowRect($h, [ref]$r)
+  $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $hdc = $g.GetHdc()
+  [void][CadoraPost]::PrintWindow($h, $hdc, 2)
+  $g.ReleaseHdc($hdc); $g.Dispose()
+  $bmp.Save($Shot, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
 }
 if ($Deactivate) { [void][CadoraPost]::PostMessage($h, 0x0006, [IntPtr]0, [IntPtr]::Zero) }  # WM_ACTIVATE(WA_INACTIVE)
 Write-Output 'OK'

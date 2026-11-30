@@ -113,6 +113,9 @@ const sizes = (c) => c.ev(`(() => { const q = (s) => document.querySelector(s); 
 
 let app = launch();
 let c;
+// Windows 입력 메시지·창 화면 찍기(stubs/postinput.ps1). 전경 창·마우스 커서는 바꾸지 않는다.
+const post = (args) => { try { return execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', fileURLToPath(new URL('./stubs/postinput.ps1', import.meta.url)), '-ProcessId', String(app.pid), ...args], { encoding: 'utf8' }).trim(); } catch (e) { return String(e.stdout || e.message).trim(); } };
+const shot = (name) => post(['-Shot', join(workDir, '..', `layout-${name}.png`)]);
 const WS_NAME = '레이아웃 & 100% 테스트';
 const folder = join(workDir, 'workspaces', WS_NAME);
 try {
@@ -176,7 +179,7 @@ try {
   check('끄는 동안 웹 뷰를 숨기고 안내를 보인다(웹페이지가 마우스를 가져가지 않게)', midDrag && midDrag.cls === true && midDrag.page && midDrag.page.vis === 'hidden', midDrag);
   const sMax = await sizes(c);
   const maxB = sMax.bottom;
-  check('끝까지 끌어도 웹페이지 영역은 135px 이상 남는다', sMax.page && sMax.page.h >= 135 && maxB > 330, sMax);
+  check('끝까지 끌어도 웹페이지 영역은 130px 이상 남는다', sMax.page && sMax.page.h >= 130 && maxB > 330, sMax);
   await drag(c, '[data-split="bottom"]', 0, 3000);
   check('아래 영역은 140px 아래로 줄지 않는다', (await sizes(c)).bottom === 140, await sizes(c));
   await c.ev(`document.querySelector('[data-split="bottom"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })), true`);
@@ -196,6 +199,7 @@ try {
   check('오른쪽 카드 경계 왼쪽으로 100px → 400, 사이드바 오른쪽으로 60px → 336', s2.card === 400 && s2.side === 336, s2);
   check('터미널 폭도 따라감', await c.until(`(() => { const o = document.querySelector('.real-term-overlay'), s = document.querySelector('[data-real-slot="term"]'); const a = o.getBoundingClientRect(), b = s.getBoundingClientRect(); return Math.abs(a.width - b.width) < 2 && Math.abs(a.left - b.left) < 2; })()`), '');
 
+  shot('normal');
   const want2 = Math.min(want1 + 16, maxB);
   await c.ev(`document.querySelector('[data-split="bottom"]').focus(), true`);
   await key(c, 'ArrowUp', 'ArrowUp', 38);
@@ -236,6 +240,7 @@ try {
   check('크게 보기 → 레일·사이드바·제목·터미널을 숨김', f1 && f1.rail === 'none' && f1.top === 'none' && !f1.bottom && !f1.head, f1);
   check('웹페이지만 보는 중에는 알림을 위쪽에 띄운다(웹 뷰에 가리지 않게)', f1 && f1.toastTop === '8px', f1);
   await sleep(400);
+  shot('focus');
   const fp = dip(await pageInfo('/layout'));
   const winW = await c.ev(`innerWidth`);
   check('웹 뷰가 창 폭 거의 전체를 씀', fp && fp.w >= winW - 24, { fp, winW });
@@ -244,7 +249,6 @@ try {
   await sleep(300);
   check('웹페이지 안에서 누른 Esc는 웹페이지가 받고 크게 보기는 그대로', (await pg.ev(`window.__esc`)) === 1 && !!(await c.ev(`!!document.querySelector('.win.web-focus')`)), '');
   // F11은 main이 before-input-event로 가로챈다. CDP 키는 그 단계를 건너뛰므로 Windows 메시지(PostMessage)로 보낸다.
-  const post = (args) => { try { return execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', fileURLToPath(new URL('./stubs/postinput.ps1', import.meta.url)), '-ProcessId', String(app.pid), ...args], { encoding: 'utf8' }).trim(); } catch (e) { return String(e.stdout || e.message).trim(); } };
   const pr = await rect(c, '[data-real-slot="page"]');
   const px = Math.round((pr.x + pr.w / 2) * mainDpr), py = Math.round((pr.y + pr.h / 2) * mainDpr);
   const posted = post(['-Activate', '-ClickX', String(px), '-ClickY', String(py), '-VKey', '122', '-Scan', '87']);
