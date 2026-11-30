@@ -19,6 +19,8 @@ const WATCH_DELAY_MS = 700;
 interface WsWatch {
   root: string;
   sub: AsyncSubscription | null;
+  /** 구독을 기다리는 중(watch가 겹쳐 불려도 한 번만 구독) */
+  starting: boolean;
   pending: Map<string, NodeJS.Timeout>;
   hookSeen: Map<string, number>;
   recent: FileChange[];
@@ -41,7 +43,7 @@ export class ProjectWatcher {
   private entry(wsId: string, root: string): WsWatch {
     let w = this.ws.get(wsId);
     if (!w) {
-      w = { root, sub: null, pending: new Map(), hookSeen: new Map(), recent: [], branch: { value: '-', at: 0 } };
+      w = { root, sub: null, starting: false, pending: new Map(), hookSeen: new Map(), recent: [], branch: { value: '-', at: 0 } };
       this.ws.set(wsId, w);
     }
     return w;
@@ -60,49 +62,61 @@ export class ProjectWatcher {
 
   async watch(wsId: string, root: string, downloadDir?: string): Promise<void> {
     const w = this.entry(wsId, root);
-    if (w.sub) return;
+    if (w.sub || w.starting) return; // 이미 감시 중이거나 구독하는 중(두 번 구독하면 앞의 것이 풀리지 않고 남는다)
+    w.starting = true;
     const dl = downloadDir ? toRelative(downloadDir, root) : null;
-    w.sub = await watcher.subscribe(
-      root,
-      (err, events) => {
-        if (err) return;
-        for (const e of events) {
-          const rel = toRelative(e.path, root);
-          const c = classify(rel);
-          if (c.excluded || !rel) continue;
-          if (dl && (rel === dl || rel.startsWith(dl + '/'))) continue;
-          if (rel === '.claude/settings.local.json') continue; // Cadora가 넣는 개인 hook 설정(git에서도 빠져 있다)
-          if (e.type !== 'delete') {
-            try {
-              if (statSync(e.path).isDirectory()) continue;
-            } catch {
-              continue; // 이미 사라진 경로
+    let sub: AsyncSubscription;
+    try {
+      sub = await watcher.subscribe(
+        root,
+        (err, events) => {
+          if (err || this.ws.get(wsId) !== w) return; // 지운 워크스페이스(풀기 직전 구독)의 이벤트는 버린다
+          for (const e of events) {
+            const rel = toRelative(e.path, root);
+            const c = classify(rel);
+            if (c.excluded || !rel) continue;
+            if (dl && (rel === dl || rel.startsWith(dl + '/'))) continue;
+            if (rel === '.claude/settings.local.json') continue; // Cadora가 넣는 개인 hook 설정(git에서도 빠져 있다)
+            if (e.type !== 'delete') {
+              try {
+                if (statSync(e.path).isDirectory()) continue;
+              } catch {
+                continue; // 이미 사라진 경로
+              }
             }
+            const prev = w.pending.get(rel);
+            if (prev) clearTimeout(prev);
+            w.pending.set(
+              rel,
+              setTimeout(() => {
+                w.pending.delete(rel);
+                const seen = w.hookSeen.get(rel);
+                if (seen && Date.now() - seen < HOOK_WINDOW_MS + WATCH_DELAY_MS) return;
+                this.push(wsId, w, {
+                  wsId,
+                  relativePath: rel,
+                  category: c.cat,
+                  label: c.label,
+                  shared: c.shared,
+                  branch: this.branch(w),
+                  source: 'watcher',
+                  at: new Date().toISOString(),
+                });
+              }, WATCH_DELAY_MS),
+            );
           }
-          const prev = w.pending.get(rel);
-          if (prev) clearTimeout(prev);
-          w.pending.set(
-            rel,
-            setTimeout(() => {
-              w.pending.delete(rel);
-              const seen = w.hookSeen.get(rel);
-              if (seen && Date.now() - seen < HOOK_WINDOW_MS + WATCH_DELAY_MS) return;
-              this.push(wsId, w, {
-                wsId,
-                relativePath: rel,
-                category: c.cat,
-                label: c.label,
-                shared: c.shared,
-                branch: this.branch(w),
-                source: 'watcher',
-                at: new Date().toISOString(),
-              });
-            }, WATCH_DELAY_MS),
-          );
-        }
-      },
-      { ignore: dl ? [...EXCLUDED_DIRS, dl] : EXCLUDED_DIRS },
-    );
+        },
+        { ignore: dl ? [...EXCLUDED_DIRS, dl] : EXCLUDED_DIRS },
+      );
+    } finally {
+      w.starting = false;
+    }
+    // 구독하는 사이에 워크스페이스가 지워졌으면(unwatch) 바로 푼다. 안 그러면 지운 워크스페이스의 변경 알림이 계속 온다.
+    if (this.ws.get(wsId) !== w) {
+      await sub.unsubscribe();
+      return;
+    }
+    w.sub = sub;
   }
 
   /** hook(PostToolUse)이 알려 준 변경: 바로 보내고, 같은 경로의 감시 이벤트는 버린다. */
