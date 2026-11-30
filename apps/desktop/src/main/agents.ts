@@ -28,6 +28,8 @@ export function which(cmd: string): Promise<string | null> {
 
 interface Run {
   info: AgentRunInfo;
+  /** 프로세스(pty)가 끝났다. 이후에는 어떤 hook도 상태를 바꾸지 않는다. */
+  ended: boolean;
 }
 
 export class AgentManager {
@@ -94,18 +96,14 @@ export class AgentManager {
     this.publish(run);
   }
 
+  // hook → 상태(API.md §4.3). SessionEnd(exited)는 /clear에서도 오고 곧 SessionStart가 이어진다.
+  // 그래서 프로세스가 살아 있는 동안에는 뒤따르는 hook이 상태를 되살린다. '종료됨'을 굳히는 것은 프로세스 종료(onExit)뿐이다.
   private onHook(e: HookEvent): void {
     const run = this.runs.get(e.runId);
-    if (!run) return;
+    if (!run || run.ended) return;
     const s = e.signal;
-    if (s.kind === 'status') {
-      if (run.info.status !== 'exited') this.setStatus(run, s.status);
-    } else if (s.kind === 'activity') {
-      this.setStatus(run, 'working');
-    } else if (s.kind === 'file') {
-      if (run.info.status !== 'exited') this.setStatus(run, 'working');
-      this.onFile({ ...e, signal: s });
-    }
+    this.setStatus(run, s.kind === 'status' ? s.status : 'working');
+    if (s.kind === 'file') this.onFile({ ...e, signal: s });
   }
 
   async start(wsId: string, input: { tool: 'claude'; taskTitle: string }): Promise<AgentRunInfo> {
@@ -121,25 +119,35 @@ export class AgentManager {
     const now = new Date().toISOString();
     const run: Run = {
       info: { runId, wsId, tool: 'claude', taskTitle, termId: '', status: 'starting', observe, startedAt: now, lastActivityAt: now },
+      ended: false,
     };
     this.runs.set(runId, run);
     const spawnSpec =
       process.platform === 'win32'
         ? { file: process.env['ComSpec'] || 'cmd.exe', args: ['/d', '/c', 'claude'] }
         : { file: this.claudePath, args: [] as string[] };
-    const term = this.terminals.spawn({
-      wsId,
-      title: `Claude Code · ${taskTitle}`,
-      kind: 'agent',
-      runId,
-      cwd: ws.localPath,
-      env,
-      ...spawnSpec,
-      onExit: () => {
-        this.hooks.unregister(runId);
-        this.setStatus(run, 'exited');
-      },
-    });
+    let term: { termId: string };
+    try {
+      term = this.terminals.spawn({
+        wsId,
+        title: `Claude Code · ${taskTitle}`,
+        kind: 'agent',
+        runId,
+        cwd: ws.localPath,
+        env,
+        ...spawnSpec,
+        onExit: () => {
+          run.ended = true;
+          this.hooks.unregister(runId);
+          this.setStatus(run, 'exited');
+        },
+      });
+    } catch (err) {
+      // 띄우지 못하면 '시작 중' 실행이 목록에 남지 않게 지우고, 발급한 hook 토큰도 거둔다.
+      this.runs.delete(runId);
+      this.hooks.unregister(runId);
+      throw err;
+    }
     run.info.termId = term.termId;
     this.publish(run);
     return { ...run.info };
