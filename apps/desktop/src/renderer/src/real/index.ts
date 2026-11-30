@@ -5,6 +5,8 @@
  *   app.js는 상태가 바뀔 때마다 innerHTML을 통째로 다시 그리므로 터미널을 그 안에 두면 매번 사라진다.
  * - 웹 페이지: main의 WebContentsView를 data-real-slot="page" 영역에 배치한다. 모달·메뉴가 열리면 숨긴다
  *   (네이티브 뷰는 HTML 위에 그려지므로 가리지 않게).
+ * - 크기 조절: 사이드바 · 웹페이지/터미널 · 터미널/옆 카드 경계(data-split)를 끌어서 바꾼다. 크기는 이 PC의
+ *   localStorage에만 둔다. 끄는 동안에는 웹 뷰를 숨긴다(네이티브 뷰 위로 지나가는 마우스를 웹페이지가 가져가지 않게).
  */
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
@@ -14,6 +16,7 @@ import type {
   CadoraBridge,
   CreateWorkspaceInput,
   DownloadDone,
+  ExternalApp,
   FileChange,
   LocalWorkspaceView,
   LoginStart,
@@ -83,6 +86,7 @@ function changed(): void {
 }
 
 let toastFn: ((msg: string) => void) | null = null;
+let shortcutFn: ((action: 'toggle-focus') => void) | null = null;
 function report(err: unknown): void {
   const msg = err instanceof Error ? err.message : String(err);
   if (toastFn) toastFn(msg);
@@ -251,6 +255,9 @@ if (api && hasFullApi) {
     if (toastFn) toastFn(`받은 파일을 이 워크스페이스 폴더에 저장했어요 — ${d.fileName}`);
     changed();
   });
+  api.on('browser:shortcut', ({ action }) => {
+    if (shortcutFn) shortcutFn(action);
+  });
   api.on('team:authChanged', ({ status, message }) => {
     const A = state.auth;
     A.status = status;
@@ -285,6 +292,153 @@ if (api && hasFullApi) {
   void init(0);
 }
 
+// ───────────── 크기 조절 ─────────────
+type SplitKind = 'side' | 'bottom' | 'card';
+const SPLIT_KINDS: readonly SplitKind[] = ['side', 'bottom', 'card'];
+const SPLIT_VAR: Record<SplitKind, string> = { side: '--r-side-w', bottom: '--r-bottom-h', card: '--r-card-w' };
+const LAYOUT_KEY = 'cadora:layout:v1';
+const isSplitKind = (v: unknown): v is SplitKind => typeof v === 'string' && (SPLIT_KINDS as readonly string[]).includes(v);
+
+function loadPrefs(): Partial<Record<SplitKind, number>> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') as Record<string, unknown>;
+    const out: Partial<Record<SplitKind, number>> = {};
+    for (const k of SPLIT_KINDS) {
+      const v = raw[k];
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 5000) out[k] = Math.round(v);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+let prefs = loadPrefs();
+function savePrefs(): void {
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(prefs));
+  } catch {
+    /* 저장할 수 없으면 이번 실행에만 적용한다 */
+  }
+}
+
+const narrow = () => window.innerWidth <= 1350;
+/** 기본 크기(예전 화면과 같다). 좁은 창(1350px 이하)은 사이드바·옆 카드가 조금 좁다. */
+function defaultSize(k: SplitKind): number {
+  if (k === 'bottom') return 330;
+  if (k === 'side') return narrow() ? 224 : 276;
+  return narrow() ? 260 : 300;
+}
+
+/** 지금 창 크기에서 허용하는 범위(웹페이지·터미널·본문이 너무 작아지지 않게). 그 영역이 화면에 없으면 null. */
+function splitRange(k: SplitKind): { min: number; max: number } | null {
+  if (k === 'side') {
+    const frame = document.querySelector<HTMLElement>('[data-real-shell] .frame');
+    if (!frame || !frame.querySelector('[data-split="side"]')) return null;
+    return { min: 200, max: Math.max(200, Math.min(480, frame.clientWidth - 640)) };
+  }
+  if (k === 'card') {
+    const bottom = document.querySelector<HTMLElement>('[data-real-shell] .rbottom');
+    if (!bottom) return null;
+    return { min: 220, max: Math.max(220, Math.min(640, bottom.clientWidth - 12 - 360)) };
+  }
+  const home = document.querySelector<HTMLElement>('[data-real-shell] .rhome');
+  const browser = home?.querySelector<HTMLElement>(':scope > .browser');
+  if (!home || !browser || !home.querySelector(':scope > .rbottom')) return null;
+  // 웹페이지 위쪽(제목·탭 줄)은 이 값과 상관없이 정해지므로, 그 아래 남는 높이로 범위를 잡는다.
+  const contentBottom = home.getBoundingClientRect().bottom - parseFloat(getComputedStyle(home).paddingBottom || '0');
+  const available = contentBottom - browser.getBoundingClientRect().top - 12;
+  // 브라우저 상자는 220px(세션 줄·주소 줄을 빼면 웹페이지 약 140px) 아래로 줄이지 않는다.
+  return { min: 140, max: Math.max(140, Math.round(available - 220)) };
+}
+
+const clampTo = (v: number, r: { min: number; max: number } | null) => Math.round(r ? Math.min(r.max, Math.max(r.min, v)) : v);
+const effectiveSize = (k: SplitKind, r = splitRange(k)) => clampTo(prefs[k] ?? defaultSize(k), r);
+
+/** 저장한 크기를 지금 창에 맞게 줄여서 CSS 변수로 둔다(저장값은 그대로 두어 창을 키우면 돌아온다). */
+function applySplitVars(): void {
+  const root = document.documentElement.style;
+  for (const k of SPLIT_KINDS) {
+    const r = splitRange(k);
+    if (!r) continue;
+    const v = `${effectiveSize(k, r)}px`;
+    if (root.getPropertyValue(SPLIT_VAR[k]) !== v) root.setProperty(SPLIT_VAR[k], v);
+  }
+}
+
+let drag: { kind: SplitKind; start: number; startVal: number; pointerId: number } | null = null;
+let resizing = false;
+const splitOf = (e: Event) => (e.target instanceof Element ? e.target.closest<HTMLElement>('[data-split]') : null);
+
+function endDrag(): void {
+  if (!drag) return;
+  try {
+    document.documentElement.releasePointerCapture(drag.pointerId);
+  } catch {
+    /* 이미 풀렸다 */
+  }
+  drag = null;
+  resizing = false;
+  document.body.classList.remove('rsplitting', 'rsplit-rows', 'rsplit-cols');
+  savePrefs();
+  queueLayout();
+}
+
+document.addEventListener('pointerdown', (e) => {
+  const el = splitOf(e);
+  const kind = el?.dataset['split'];
+  if (!el || e.button !== 0 || !isSplitKind(kind)) return;
+  e.preventDefault();
+  drag = { kind, start: kind === 'bottom' ? e.clientY : e.clientX, startVal: effectiveSize(kind), pointerId: e.pointerId };
+  // 화면을 다시 그려 경계 요소가 바뀌어도 끌기가 이어지도록 문서 전체가 포인터를 잡는다.
+  try {
+    document.documentElement.setPointerCapture(e.pointerId);
+  } catch {
+    /* 포인터 잡기를 못 해도 창 안에서는 끌 수 있다 */
+  }
+  document.body.classList.add('rsplitting', kind === 'bottom' ? 'rsplit-rows' : 'rsplit-cols');
+  resizing = true;
+  queueLayout();
+});
+window.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  if ((e.buttons & 1) === 0) {
+    endDrag();
+    return;
+  }
+  const d = (drag.kind === 'bottom' ? e.clientY : e.clientX) - drag.start;
+  // 사이드바는 오른쪽으로 끌면 넓어지고, 옆 카드·아래 영역은 반대쪽으로 끌면 커진다.
+  prefs[drag.kind] = clampTo(drag.startVal + (drag.kind === 'side' ? d : -d), splitRange(drag.kind));
+  queueLayout();
+});
+window.addEventListener('pointerup', endDrag);
+window.addEventListener('pointercancel', endDrag);
+window.addEventListener('blur', endDrag);
+// 두 번 클릭: 기본 크기로
+document.addEventListener('dblclick', (e) => {
+  const kind = splitOf(e)?.dataset['split'];
+  if (!isSplitKind(kind)) return;
+  delete prefs[kind];
+  savePrefs();
+  queueLayout();
+});
+// 키보드: 경계에 초점을 두고 화살표(Shift를 누르면 크게)
+document.addEventListener('keydown', (e) => {
+  const kind = splitOf(e)?.dataset['split'];
+  if (!isSplitKind(kind)) return;
+  const step = e.shiftKey ? 64 : 16;
+  const keys: Record<SplitKind, Record<string, number>> = {
+    side: { ArrowRight: step, ArrowLeft: -step },
+    card: { ArrowLeft: step, ArrowRight: -step },
+    bottom: { ArrowUp: step, ArrowDown: -step },
+  };
+  const delta = keys[kind][e.key];
+  if (!delta) return;
+  e.preventDefault();
+  prefs[kind] = clampTo(effectiveSize(kind) + delta, splitRange(kind));
+  savePrefs();
+  queueLayout();
+});
+
 // ───────────── 배치(layout) ─────────────
 let lastView = '';
 function overlayOpen(): boolean {
@@ -293,11 +447,12 @@ function overlayOpen(): boolean {
 
 function layout(selectedWsId: string | null): void {
   if (!api || !hasFullApi) return;
+  applySplitVars();
   const blocked = overlayOpen();
   const pageSlot = document.querySelector<HTMLElement>('[data-real-slot="page"]');
   const ws = selectedWsId ? state.workspaces.find((w) => w.id === selectedWsId) : undefined;
   let viewKey = 'none';
-  if (pageSlot && ws && ws.state !== 'sleep' && !blocked) {
+  if (pageSlot && ws && ws.state !== 'sleep' && !blocked && !resizing) {
     const r = pageSlot.getBoundingClientRect();
     if (r.width > 20 && r.height > 20) {
       const bounds = { x: r.left, y: r.top, width: r.width, height: r.height };
@@ -364,6 +519,16 @@ const real = {
   setToast(fn: (msg: string) => void) {
     toastFn = fn;
   },
+  /** 웹페이지 안에서 누른 단축키(F11)를 화면에 알려 줄 함수. */
+  onShortcut(fn: (action: 'toggle-focus') => void) {
+    shortcutFn = fn;
+  },
+  /** 크기 조절을 모두 기본값으로. */
+  resetLayout() {
+    prefs = {};
+    savePrefs();
+    queueLayout();
+  },
   layout(selectedWsId: string | null) {
     lastSelected = selectedWsId;
     layout(selectedWsId);
@@ -416,6 +581,14 @@ const real = {
   clearSession: (wsId: string) => api && guard(api.browser.clearSession(wsId)),
   openDownloadFolder: (wsId: string) => api && guard(api.browser.openDownloadFolder(wsId)),
   openExternal: (wsId: string, url: string) => api && guard(api.browser.openExternal(wsId, url)),
+  zoom: (wsId: string, tabId: string, dir: 'in' | 'out' | 'reset') => api && guard(api.browser.zoom(wsId, tabId, dir)),
+  /** 외부 앱 열기. true: 열었음, false: 이 PC에 설치돼 있지 않음, undefined: 오류(토스트로 이미 알림). */
+  async openApp(app: ExternalApp, wsId: string | null): Promise<boolean | undefined> {
+    if (!api) return undefined;
+    const r = await guard(api.apps.open(app, wsId));
+    return r ? r.opened : undefined;
+  },
+  openDownloadPage: (app: ExternalApp) => api && guard(api.apps.openDownloadPage(app)),
   async newTerminal(wsId: string) {
     if (!api) return;
     const t = await guard(api.terminal.open(wsId));

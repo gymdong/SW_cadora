@@ -5,11 +5,13 @@
  * - 다운로드는 그 워크스페이스의 다운로드 폴더로 보낸다(같은 이름이면 번호를 붙인다).
  * - 권한 요청(카메라·위치·알림 등)은 기본 거부한다.
  */
-import { BrowserWindow, WebContentsView, session, shell, type Session } from 'electron';
+import { BrowserWindow, WebContentsView, session, shell, type Session, type WebContents } from 'electron';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import type { DownloadDone, Rect, TabInfo } from '../shared/bridge';
+import { launchEnv } from './apps';
+import { browserShortcut, nextZoom, type ZoomDir } from './browser-keys';
 import { emit } from './events';
 import { isExternalHttpUrl } from './security';
 import { newId, type StoredTab, type WorkspaceManager } from './workspaces';
@@ -101,6 +103,7 @@ export class BrowserManager {
       loading: live ? wc.isLoading() : false,
       canGoBack: live ? wc.navigationHistory.canGoBack() : false,
       canGoForward: live ? wc.navigationHistory.canGoForward() : false,
+      zoom: live ? Math.round(wc.getZoomFactor() * 100) / 100 : 1,
     };
   }
 
@@ -170,6 +173,18 @@ export class BrowserManager {
       cwc.on('did-create-window', guardPopup);
     };
     wc.on('did-create-window', guardPopup);
+    // 웹페이지 안에 키보드 초점이 있어도 Cadora 단축키(F11 웹페이지만 보기, Ctrl +/−/0 확대, F5 새로고침)가 듣게 한다.
+    // Cadora가 쓰는 키만 가로채고 나머지(Esc 등)는 웹페이지로 보낸다.
+    wc.on('before-input-event', (event, input) => {
+      const action = browserShortcut(input, 'page');
+      if (!action) return;
+      event.preventDefault();
+      if (action === 'toggle-focus') emit('browser:shortcut', { action });
+      else if (action === 'reload') wc.reload();
+      else this.applyZoom(wsId, wc, action === 'zoom-in' ? 'in' : action === 'zoom-out' ? 'out' : 'reset');
+    });
+    // Ctrl + 마우스 휠: Electron은 요청만 알려 주므로 직접 확대한다.
+    wc.on('zoom-changed', (_event, dir) => this.applyZoom(wsId, wc, dir === 'in' ? 'in' : 'out'));
     const update = () => this.publish(wsId);
     wc.on('page-title-updated', update);
     wc.on('did-navigate', update);
@@ -246,6 +261,30 @@ export class BrowserManager {
       if (!isExternalHttpUrl(url)) throw new Error('http·https 주소만 열 수 있어요.');
       void wc.loadURL(url).catch(() => undefined);
     }
+  }
+
+  /** 웹페이지 확대·축소(50%~300%). Chromium 규칙대로 같은 워크스페이스의 같은 사이트 탭에 함께 적용된다. */
+  zoom(wsId: string, tabId: string, dir: ZoomDir): number {
+    const wc = this.state(wsId).tabs.find((t) => t.id === tabId)?.view?.webContents;
+    if (!wc || wc.isDestroyed()) throw new Error('탭을 찾을 수 없어요.');
+    return this.applyZoom(wsId, wc, dir);
+  }
+
+  /** 앱 화면에 초점이 있을 때의 확대 단축키: 지금 보이는 탭을 확대한다. 보이는 탭이 없으면 false. */
+  zoomShown(dir: ZoomDir): boolean {
+    const target = this.shown;
+    const s = target ? this.ws.get(target.wsId) : undefined;
+    const wc = s?.tabs.find((t) => t.id === s.activeTabId)?.view?.webContents;
+    if (!target || !wc || wc.isDestroyed()) return false;
+    this.applyZoom(target.wsId, wc, dir);
+    return true;
+  }
+
+  private applyZoom(wsId: string, wc: WebContents, dir: ZoomDir): number {
+    const next = nextZoom(wc.getZoomFactor(), dir);
+    wc.setZoomFactor(next);
+    this.publish(wsId);
+    return next;
   }
 
   /** 화면이 알려 준 영역에 지금 워크스페이스의 활성 탭만 보인다. null이면 모두 숨긴다(모달·다른 화면). */
@@ -325,6 +364,7 @@ export class BrowserManager {
     const child = spawn(edge, [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', url], {
       detached: true,
       stdio: 'ignore',
+      env: launchEnv(),
     });
     child.unref();
   }

@@ -3,7 +3,7 @@
  * renderer는 Node·파일 시스템에 직접 접근하지 않고 이 객체만 쓴다.
  *
  * 로컬 데모 브랜치(demo/local-prototype)용이다. 정식 계약은 packages/protocol의 IPC 계약(#46, 예전 #23)으로 옮긴다.
- * team은 로그인(§1.1)만 실제 서버에 붙는다. 서버가 생기기 전에는 apps/desktop/dev/auth-server.mjs(로컬 임시 서버)를 쓴다.
+ * team은 로그인(§1.1)만 실제 서버에 붙는다. 서버가 생기기 전에는 앱 안 임시 서버(src/main/local-auth-server.ts)를 쓴다.
  * 나머지 팀 기능은 서버가 생긴 뒤에 채우고, 그 전까지 화면은 프로토타입 시뮬레이션을 쓴다.
  */
 
@@ -46,7 +46,12 @@ export interface TabInfo {
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  /** 웹페이지 확대 비율(1 = 100%). */
+  zoom: number;
 }
+
+/** 바로 열 수 있는 외부 앱. 실행 파일 경로·인자는 main이 정하고 화면에는 보내지 않는다. */
+export type ExternalApp = 'vscode' | 'discord';
 
 export type AgentStatus = 'starting' | 'working' | 'waiting' | 'done' | 'idle' | 'exited';
 
@@ -113,6 +118,8 @@ export interface RuntimeInfo {
   authServerError: string | null;
   /** Client ID 출처. user일 때만 앱에서 다시 설정할 수 있다. */
   clientIdSource: 'env' | 'build' | 'user' | null;
+  /** 이 PC에 설치돼 있어 바로 열 수 있는 외부 앱(설치 경로는 보내지 않는다). */
+  apps: Record<ExternalApp, boolean>;
 }
 
 export type AuthServerState = 'remote' | 'local' | 'invalid' | 'needs_client_id' | 'unavailable';
@@ -147,6 +154,8 @@ export interface CadoraEvents {
   'terminal:list': { wsId: string; terminals: TerminalInfo[] };
   'agent:status': AgentRunInfo;
   'file:changed': FileChange;
+  /** 웹페이지 안에 초점이 있을 때 누른 Cadora 단축키(F11: 웹페이지만 보기). */
+  'browser:shortcut': { action: 'toggle-focus' };
 }
 
 export type CadoraEventName = keyof CadoraEvents;
@@ -190,6 +199,16 @@ export interface CadoraBridge {
     recentDownloads(wsId: string): Promise<DownloadDone[]>;
     /** S1 대안: 워크스페이스 전용 Edge 프로필로 연다(내장 브라우저 로그인이 막히는 서비스용). */
     openExternal(wsId: string, url: string): Promise<void>;
+    /** 웹페이지 확대·축소. 바뀐 비율을 돌려준다. */
+    zoom(wsId: string, tabId: string, dir: 'in' | 'out' | 'reset'): Promise<number>;
+  };
+
+  /** 외부 앱 바로 열기. VS Code는 워크스페이스 폴더를 연다(wsId가 null이면 폴더 없이). */
+  readonly apps: {
+    /** 설치돼 있으면 실행하고 opened: true, 없으면 opened: false. */
+    open(app: ExternalApp, wsId: string | null): Promise<{ opened: boolean }>;
+    /** 설치 안 됨: 공식 다운로드 페이지를 기본 브라우저로 연다. */
+    openDownloadPage(app: ExternalApp): Promise<void>;
   };
 
   readonly terminal: {

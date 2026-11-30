@@ -14,6 +14,7 @@
   // ── 실제 기능 연결(데모 브랜치): Electron에서 열면 window.CadoraReal이 있다. 브라우저로 열면 null → 원래 프로토타입 그대로.
   const R = window.CadoraReal && window.CadoraReal.available ? window.CadoraReal : null;
   let realSel = null;   // 보고 있는 실제 워크스페이스 id (null이면 시뮬레이션 워크스페이스)
+  let webFocus = false; // "웹페이지만 보기": 실제 워크스페이스의 브라우저가 창 전체를 쓴다(F11 · Esc로 돌아가기)
   const REAL_COLORS = ['#0d9488', '#7c3aed', '#2563eb', '#db2777', '#ea580c', '#0891b2', '#65a30d', '#9333ea'];
   const PERSONAS = ['minsu', 'jiyun', 'hyunwoo'];   // 참여할 수 있는 자리
   const VIEWERS = PERSONAS;
@@ -56,6 +57,8 @@
     code: '<path d="M7 6l-4 4 4 4M13 6l4 4-4 4"/>',
     moon: '<path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z"/>',
     discord: '<path d="M4 4.5h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H9.5l-4 3v-3H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z"/>',
+    expand: '<path d="M11.5 3.5h5v5M8.5 16.5h-5v-5M16.5 3.5l-5.5 5.5M3.5 16.5L9 11"/>',
+    shrink: '<path d="M16.5 8.5h-5v-5M3.5 11.5h5v5M11.5 8.5l5-5M8.5 11.5l-5 5"/>',
   };
   const ico = (n, s = 20, w = 1.7) => `<svg class="ico" width="${s}" height="${s}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
 
@@ -775,13 +778,37 @@
   function realShellHTML(side, pane) {
     const me = realMe();
     const nav = REAL_VIEWS.map(([id, label, icon]) => `<button class="nav ${ui.view === id ? 'on' : ''}" data-act="real-view" data-v="${id}"><span class="ic">${ico(icon)}</span>${label}</button>`).join('');
-    return `<div class="win" data-real-shell>
+    return `<div class="win ${focusOn() ? 'web-focus' : ''}" data-real-shell>
       <header class="top"><span class="brand">CADORA</span><div></div>
         <div class="top-r">${me ? `<span class="top-user">${esc(me.displayName)}</span>` : '<button class="btn sm" data-act="real-login-from-app">로그인</button>'}</div></header>
       <div class="body"><nav class="rail">${nav}
         <button class="me" data-act="menu" data-m="real-account" title="계정">${realAvatar(me, 34)}</button>
         <div class="me-label">${me ? esc(me.displayName) : '로그인 안 함'}</div></nav>
-        <div class="frame"><aside class="side">${side}</aside><main class="pane">${pane}</main></div></div></div>`;
+        <div class="frame"><aside class="side">${side}</aside>${splitHTML('side', 'vertical', '사이드바 너비')}<main class="pane">${pane}</main></div></div></div>`;
+  }
+  // 크기 조절 경계(real/index.ts가 끌기·키보드·두 번 클릭을 처리한다).
+  const splitHTML = (kind, orient, label) => `<div class="rsplit rsplit-${kind}" data-split="${kind}" role="separator" aria-orientation="${orient}" tabindex="0" aria-label="${label} 조절" title="끌어서 ${label} 조절 · 두 번 클릭하면 기본 크기"></div>`;
+  // 웹페이지만 보기: 실제 워크스페이스를 보고 있고 잠자기 중이 아닐 때만.
+  function focusOn() {
+    const w = realSel && realWs(realSel);
+    return !!(webFocus && R && !ui.simMode && ui.view === 'home' && w && w.state !== 'sleep');
+  }
+  function toggleWebFocus() {
+    if (ui.modal) return;
+    if (webFocus) { webFocus = false; render(); return; }
+    webFocus = true;
+    if (!focusOn()) { webFocus = false; toast('워크스페이스의 웹페이지를 볼 때 쓸 수 있어요'); return; }
+    ui.menu = null;
+    toast('웹페이지만 보는 중 — F11이나 원래대로 버튼으로 돌아가요');
+    render();
+  }
+  // 외부 앱(VS Code · Discord): 이 PC에 설치돼 있으면 바로 열고, 없으면 설치 안내를 띄운다.
+  const APP_NAMES = { vscode: 'VS Code', discord: 'Discord' };
+  function openExternalApp(app, wsId, okMsg) {
+    R.openApp(app, wsId).then(opened => {
+      if (opened === true) toast(okMsg);
+      else if (opened === false) toast(`${APP_NAMES[app]}가 이 PC에 설치돼 있지 않아요`, { label: '설치 페이지 열기', fn: () => { R.openDownloadPage(app); } });
+    });
   }
 
   function realAccountMenuHTML() {
@@ -862,6 +889,8 @@
           <span class="chip" title="이 워크스페이스 전용 브라우저 세션 · ${esc(w.partition)}">${ico('lock', 13)}전용 브라우저 세션</span>
           <button class="chip" data-act="real-dl-folder" title="받은 파일 폴더 열기 · ${esc(w.downloadDir)}">${ico('dl', 13)}받은 파일(${esc(lastSeg(w.downloadDir))})</button></div></div>
       <div class="acts">
+        <button class="btn" data-act="real-app" data-app="vscode" title="${(info.apps || {}).vscode ? '이 폴더를 VS Code로 열어요' : 'VS Code를 찾지 못했어요 — 누르면 설치 안내'}">${ico('code', 15)}VS Code</button>
+        <button class="btn" data-act="real-app" data-app="discord" title="${(info.apps || {}).discord ? 'Discord 앱을 열어요' : 'Discord 앱을 찾지 못했어요 — 누르면 설치 안내'}">${ico('discord', 15)}Discord</button>
         ${sleeping ? '<button class="btn primary" data-act="real-wake">깨우기</button>' : `<button class="btn" data-act="real-sleep">${ico('moon', 15)}잠자기</button>`}
         <button class="btn" data-act="real-remove-open" title="워크스페이스 삭제 (폴더는 남겨요)">${ico('x', 15)}</button></div></div>`;
     if (sleeping) {
@@ -871,14 +900,20 @@
     const cur = T.tabs.find(t => t.id === T.activeTabId) || null;
     const strip = T.tabs.map(t => `<button class="tb priv ${t.id === T.activeTabId ? 'on' : ''}" data-act="real-tab" data-id="${esc(t.id)}" title="${esc(t.url)}">${t.loading ? '<span class="ld"></span>' : ''}${esc((t.title || t.url).slice(0, 28))}<span class="x" data-act="real-tab-close" data-id="${esc(t.id)}" title="탭 닫기">✕</span></button>`).join('');
     const addrId = 'real-addr-' + w.id;
+    const focus = focusOn();
     const typing = document.activeElement && document.activeElement.id === addrId ? document.activeElement.value : null;
     const nav = `<div class="rnav">
         <button class="icon-btn" data-act="real-nav" data-a="back" ${cur && cur.canGoBack ? '' : 'disabled'} aria-label="뒤로">${ico('left', 15)}</button>
         <button class="icon-btn" data-act="real-nav" data-a="forward" ${cur && cur.canGoForward ? '' : 'disabled'} aria-label="앞으로">${ico('right', 15)}</button>
         <button class="icon-btn" data-act="real-nav" data-a="reload" ${cur ? '' : 'disabled'} aria-label="새로고침">⟳</button>
         <input id="${esc(addrId)}" data-norestore data-enter="real-go" placeholder="주소를 넣으면 ${cur ? '이 탭에서' : '새 탭으로'} 열어요 (예: github.com)" value="${esc(typing !== null ? typing : cur ? cur.url : '')}" autocomplete="off" spellcheck="false">
+        <span class="rzoom" title="웹페이지 확대·축소 (Ctrl + 마우스 휠 · Ctrl + / − / 0)">
+          <button class="icon-btn" data-act="real-zoom" data-z="out" ${cur ? '' : 'disabled'} aria-label="축소">−</button>
+          <button class="rzoom-v" data-act="real-zoom" data-z="reset" ${cur ? '' : 'disabled'} title="100%로 되돌리기">${Math.round((cur ? cur.zoom || 1 : 1) * 100)}%</button>
+          <button class="icon-btn" data-act="real-zoom" data-z="in" ${cur ? '' : 'disabled'} aria-label="확대">+</button></span>
         <button class="btn sm" data-act="real-tab-new" title="새 탭">${ico('plus', 13)}새 탭</button>
-        <button class="btn sm" data-act="real-ext" ${cur ? '' : 'disabled'} title="로그인이 막히는 서비스는 이 워크스페이스 전용 Edge 프로필로 열어요">Edge 프로필로</button></div>`;
+        ${focus ? '' : `<button class="btn sm" data-act="real-ext" ${cur ? '' : 'disabled'} title="로그인이 막히는 서비스는 이 워크스페이스 전용 Edge 프로필로 열어요">Edge 프로필로</button>`}
+        <button class="btn sm ${focus ? 'primary' : ''}" data-act="real-web-focus" data-real-focus-btn title="${focus ? '원래 화면으로 (F11 · Esc)' : '웹페이지만 크게 보기 (F11)'}">${ico(focus ? 'shrink' : 'expand', 13)}${focus ? '원래대로' : '크게 보기'}</button></div>`;
     const page = T.tabs.length
       ? '<div class="rpage" data-real-slot="page"></div>'
       : `<div class="rpage"><div class="blank">${ico('lock', 26)}<b>이 워크스페이스 전용 브라우저</b><span>여기서 로그인해도 다른 워크스페이스에는 영향이 없어요. 위 주소창에 주소를 넣어 보세요.</span></div></div>`;
@@ -889,14 +924,20 @@
         <button class="tbtn" data-act="real-term-new">+ PowerShell</button>
         <button class="tbtn claude" data-act="real-agent-open" ${info.claudeAvailable ? '' : 'disabled title="Claude Code를 찾지 못했어요"'}>▶ Claude Code</button></div>
         ${terms.length ? '<div class="rterm-slot" data-real-slot="term"></div>' : '<div class="rterm-empty">터미널이 없어요. + PowerShell로 여세요.</div>'}</div>`;
-    return `<div class="home">${head}
+    if (focus) {
+      return `<div class="home rhome focus" data-real-focus>
+        <div class="tabbar">${strip}<span class="sync">${esc(w.name)} · 웹페이지만 보는 중 (F11 · Esc로 돌아가기)</span></div>
+        <div class="browser">${nav}${page}</div></div>`;
+    }
+    return `<div class="home rhome">${head}
       <div class="tabbar">${strip}<span class="sync">${T.tabs.length ? `탭 ${T.tabs.length}개 · 앱을 다시 켜도 남아요` : ''}</span></div>
       <div class="browser">
         <div class="sess">${ico('lock', 13)}<span>이 워크스페이스 전용 세션</span><code>${esc(w.partition)}</code><span class="grow"></span>
           <button class="btn sm" data-act="real-logout" title="이 워크스페이스의 쿠키 · 저장소만 지워요">이 세션만 로그아웃</button></div>
         ${nav}${page}
       </div>
-      <div class="h-bottom">${term}${realCard(w)}</div>
+      ${splitHTML('bottom', 'horizontal', '웹페이지와 터미널 높이')}
+      <div class="h-bottom rbottom">${term}${splitHTML('card', 'vertical', '오른쪽 카드 너비')}${realCard(w)}</div>
     </div>`;
   }
 
@@ -986,6 +1027,13 @@
     },
     'real-nav': d => { const cur = curTab(); if (cur) R.navigate(realSel, cur.id, d.a); },
     'real-ext': () => { const cur = curTab(); if (cur) R.openExternal(realSel, cur.url).then(() => toast('이 워크스페이스 전용 Edge 프로필로 열었어요')); },
+    'real-zoom': d => { const cur = curTab(); if (cur) R.zoom(realSel, cur.id, d.z); },
+    'real-web-focus': () => { toggleWebFocus(); },
+    'real-app': d => {
+      const w = realWs(realSel);
+      if (d.app === 'vscode') openExternalApp('vscode', w ? w.id : null, w ? `VS Code에서 ${esc(lastSeg(w.localPath))} 폴더를 열었어요` : 'VS Code를 열었어요');
+      else openExternalApp('discord', null, 'Discord를 열었어요');
+    },
     'real-logout': () => { const w = realWs(realSel); R.clearSession(realSel).then(() => toast(`${esc(w.name)}에서만 로그아웃했어요 — 다른 워크스페이스 로그인은 그대로예요`)); },
     'real-folder': () => { R.openFolder(realSel); },
     'real-dl-folder': () => { R.openDownloadFolder(realSel); },
@@ -1860,6 +1908,7 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
 
     // 실제 모드가 기본이다. 시연(가짜 데이터) 화면은 계정 메뉴의 "시연 화면 보기"로만 연다.
     const realMode = !!R && !ui.simMode;
+    if (webFocus && !focusOn()) webFocus = false;   // 워크스페이스를 지웠거나 잠자기 등으로 조건이 풀리면 끝낸다
     if (realMode) {
       app.innerHTML = realAppHTML();
     } else {
@@ -1879,6 +1928,7 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
     if (cs && calTop != null) cs.scrollTop = calTop;
     if (focusId) { const el = document.getElementById(focusId); if (el) el.focus({ preventScroll: true }); }
     if (!realMode) syncPresence();
+    document.body.classList.toggle('web-focus', realMode && focusOn());
     if (R) R.layout(ui.view === 'home' && !ui.modal ? realSel : null);
   }
 
@@ -1926,8 +1976,9 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
     download: d => doDownload(env(), d.file),
     sleep: () => { ui.wsStatus[ui.viewer][curId()] = 'sleep'; toast(`${esc(curWs().name)} 잠자기 — 탭 리소스를 멈췄어요${env().server === 'running' ? ' · 서버는 유지' : ''}`); },
     wake: () => { ui.wsStatus[ui.viewer][curId()] = 'active'; toast(`${esc(curWs().name)} 깨움`); },
-    vscode: () => toast(`VS Code에서 ${esc(env().folder)} 열기 — 편집은 원래 쓰던 도구에서`),
-    discord: () => toast(`Discord 앱에서 ${esc(curWs().discord || '')} 채널을 열어요`),
+    // 앱(Electron)에서는 실제로 연다. 시연 워크스페이스의 폴더·채널은 가짜라 VS Code는 폴더 없이, Discord는 앱만 연다.
+    vscode: () => (R ? openExternalApp('vscode', null, 'VS Code를 열었어요 — 시연 화면이라 폴더 없이 열었어요') : toast(`VS Code에서 ${esc(env().folder)} 열기 — 편집은 원래 쓰던 도구에서`)),
+    discord: () => (R ? openExternalApp('discord', null, `Discord를 열었어요 — 시연 채널(${esc(curWs().discord || '')})은 실제로 없어요`) : toast(`Discord 앱에서 ${esc(curWs().discord || '')} 채널을 열어요`)),
 
     // 활동
     'feed-filter': d => { ui.feedFilter = d.f; },
@@ -2054,6 +2105,7 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
 
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && (ui.modal || ui.menu || ui.popover)) { ui.modal = null; ui.menu = null; ui.popover = null; render(); return; }
+    if (e.key === 'Escape' && focusOn() && !e.isComposing) { webFocus = false; render(); return; }
     const t = e.target;
     if (e.key !== 'Enter' || !t.dataset || !t.dataset.enter || e.isComposing) return;
     e.preventDefault();
@@ -2089,6 +2141,7 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
       render();
     });
     R.setToast(msg => toast(esc(msg)));
+    R.onShortcut(action => { if (action === 'toggle-focus') toggleWebFocus(); });
   }
   render();
   connect();

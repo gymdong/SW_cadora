@@ -1,11 +1,13 @@
-import { app, BrowserWindow, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, session, shell } from 'electron';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { AgentManager } from './agents';
+import { AppLauncher } from './apps';
 import { AuthService } from './auth';
 import { AuthBackend } from './auth-backend';
 import { authStore } from './auth-store';
 import { BrowserManager } from './browser';
+import { browserShortcut } from './browser-keys';
 import { emit, setEventTarget } from './events';
 import { HookReceiver } from './hooks';
 import { registerIpc } from './ipc';
@@ -101,11 +103,24 @@ void app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(APP_PERMISSIONS.has(permission)));
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => APP_PERMISSIONS.has(permission));
 
+  // 배포 빌드에는 기본 메뉴를 두지 않는다: 숨은 메뉴의 단축키로 개발자 도구(Ctrl+Shift+I)를 열거나
+  // 앱 화면을 새로고침(Ctrl+R)·확대하지 못하게 한다. 개발 중(npm run dev)에는 기본 메뉴를 그대로 쓴다.
+  if (app.isPackaged) Menu.setApplicationMenu(null);
+
   const win = createMainWindow();
   setEventTarget(win.webContents);
 
   const workspaces = new WorkspaceManager();
   const browser = new BrowserManager(win, workspaces);
+  // 앱 화면에 초점이 있을 때: F11은 웹페이지만 보기, Ctrl +/−/0은 보이는 웹페이지 확대.
+  // 앱 화면 자체는 확대하지 않는다(확대하면 화면 좌표와 웹 뷰 자리가 어긋난다).
+  win.webContents.on('before-input-event', (event, input) => {
+    const action = browserShortcut(input, 'app');
+    if (!action || action === 'reload') return;
+    event.preventDefault();
+    if (action === 'toggle-focus') emit('browser:shortcut', { action });
+    else browser.zoomShown(action === 'zoom-in' ? 'in' : action === 'zoom-out' ? 'out' : 'reset');
+  });
   const terminals = new TerminalManager();
   const hooks = new HookReceiver();
   await hooks.start();
@@ -146,6 +161,7 @@ void app.whenReady().then(async () => {
     watcher,
     auth,
     backend,
+    apps: new AppLauncher(),
     profileRoot: join(app.getPath('userData'), 'browser-profiles'),
     isAppUrl: (url) => isAppSenderUrl(url, devServerUrl, rendererFileUrl),
   });

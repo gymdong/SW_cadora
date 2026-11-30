@@ -129,3 +129,65 @@ button.chip:hover { background: #e9ecef; }
 .linkish:disabled { opacity: .45; cursor: not-allowed; }
 /* 터미널: 남는 아래쪽 몇 픽셀과 스크롤바가 검은 띠처럼 보이지 않게 배경을 맞추고 스크롤바를 얇게 한다 */
 .real-term .xterm-viewport { background-color: #14171b !important; scrollbar-width: thin; scrollbar-color: #3a4048 #14171b; }
+
+/* ───────── 크기 조절: 사이드바 · 웹페이지/터미널 · 터미널/옆 카드 경계를 끌어서 바꾼다(real/index.ts) ─────────
+   크기는 CSS 변수(--r-side-w · --r-bottom-h · --r-card-w)로 받는다. 변수가 없을 때의 기본값은 예전 화면과 같다. */
+[data-real-shell] .frame { position: relative; grid-template-columns: var(--r-side-w, 276px) minmax(0, 1fr); }
+[data-real-shell] .home.rhome { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(220px, 1fr) 12px var(--r-bottom-h, 330px); gap: 0; overflow: hidden; min-height: 0; }
+[data-real-shell] .rhome > .h-head, [data-real-shell] .rhome > .tabbar { margin-bottom: 12px; }
+[data-real-shell] .rhome > .browser { min-height: 0; }
+[data-real-shell] .rhome .rpage { min-height: 0; }
+[data-real-shell] .h-bottom.rbottom { position: relative; grid-template-columns: minmax(0, 1fr) 12px var(--r-card-w, 300px); gap: 0; min-height: 0; }
+[data-real-shell] .rbottom > .rterm { min-height: 0; }
+[data-real-shell] .rbottom .rterm-slot { min-height: 0; }
+[data-real-shell] .rbottom > .rcard-scroll { max-height: none; min-height: 0; }
+
+.rsplit { position: relative; z-index: 4; touch-action: none; outline: none; }
+.rsplit::before, .rsplit::after { content: ''; position: absolute; border-radius: 3px; pointer-events: none; }
+.rsplit::before { background: transparent; transition: background .12s; }
+.rsplit::after { background: #d3d6db; }
+.rsplit:hover::before, .rsplit:focus-visible::before { background: var(--accent); }
+.rsplit:hover::after, .rsplit:focus-visible::after { background: transparent; }
+.rsplit-side { position: absolute; top: 0; bottom: 0; left: calc(var(--r-side-w, 276px) - 4px); width: 8px; cursor: col-resize; }
+.rsplit-side::before { top: 0; bottom: 0; left: 3px; width: 2px; }
+.rsplit-side::after { display: none; }
+.rsplit-bottom { cursor: row-resize; }
+.rsplit-bottom::before { left: 0; right: 0; top: 5px; height: 2px; }
+.rsplit-bottom::after { left: calc(50% - 22px); width: 44px; top: 4px; height: 4px; }
+.rsplit-card { cursor: col-resize; }
+.rsplit-card::before { top: 0; bottom: 0; left: 5px; width: 2px; }
+.rsplit-card::after { top: calc(50% - 22px); height: 44px; left: 4px; width: 4px; }
+
+/* 끄는 동안: 글자 선택을 막고 커서를 고정한다. 웹 뷰는 숨기고(real/index.ts) 그 자리에 안내를 둔다. */
+body.rsplitting { user-select: none; }
+body.rsplit-rows, body.rsplit-rows * { cursor: row-resize !important; }
+body.rsplit-cols, body.rsplit-cols * { cursor: col-resize !important; }
+body.rsplitting [data-real-slot="page"]::before { content: '크기 조절 중 · 놓으면 웹페이지가 다시 보여요'; position: absolute; inset: 0; display: grid; place-items: center; font-size: 14px; color: var(--text-3); background: repeating-linear-gradient(135deg, #f8f9fa 0 12px, #f1f3f5 12px 24px); }
+
+@media (max-width: 1350px) {
+  [data-real-shell] .frame { grid-template-columns: var(--r-side-w, 224px) minmax(0, 1fr); }
+  .rsplit-side { left: calc(var(--r-side-w, 224px) - 4px); }
+  [data-real-shell] .h-bottom.rbottom { grid-template-columns: minmax(0, 1fr) 12px var(--r-card-w, 260px); }
+}
+@media (max-width: 820px) {
+  [data-real-shell] .frame { grid-template-columns: minmax(0, 1fr); }
+  .rsplit-side { display: none; }
+}
+
+/* ───────── 웹페이지 확대·축소 ───────── */
+.rzoom { display: inline-flex; align-items: center; height: 28px; border: 1px solid #dcdce2; border-radius: 7px; background: #fff; flex: none; }
+.rzoom .icon-btn { width: 26px; height: 26px; border-radius: 6px; font-size: 17px; line-height: 1; color: var(--text-2); }
+.rzoom .icon-btn:disabled, .rzoom-v:disabled { opacity: .45; cursor: not-allowed; }
+.rzoom-v { min-width: 48px; height: 26px; border: 0; background: none; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.rzoom-v:hover:not(:disabled) { color: var(--text); }
+.rnav .btn.sm { flex: none; }
+
+/* ───────── 웹페이지만 보기(F11): 브라우저가 창 전체를 쓴다. 웹 뷰가 HTML 위에 그려지므로 돌아가기 버튼은 위쪽 줄에 둔다 ───────── */
+.win.web-focus { grid-template-rows: minmax(0, 1fr); }
+.win.web-focus > .top, .win.web-focus .rail, .win.web-focus .side, .win.web-focus .rsplit-side { display: none; }
+.win.web-focus .body { grid-template-columns: minmax(0, 1fr); }
+[data-real-shell].web-focus .frame { grid-template-columns: minmax(0, 1fr); border-left: 0; }
+[data-real-shell] .home.rhome.focus { grid-template-rows: auto minmax(0, 1fr); padding: 8px 10px 10px; }
+[data-real-shell] .rhome.focus > .tabbar { margin-bottom: 6px; }
+/* 알림은 위쪽(탭 줄)에 띄운다. 아래쪽은 웹 뷰가 덮는다. */
+body.web-focus .toasts { top: 8px; bottom: auto; }

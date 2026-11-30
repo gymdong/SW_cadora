@@ -15,6 +15,7 @@ const EVENTS: readonly CadoraEventName[] = [
   'agent:status',
   'file:changed',
   'team:authChanged',
+  'browser:shortcut',
 ];
 
 const call = <T>(channel: string, ...args: unknown[]) =>
@@ -56,6 +57,11 @@ const bridge: CadoraBridge = {
     openDownloadFolder: (wsId) => call('browser:openDownloadFolder', wsId),
     recentDownloads: (wsId) => call('browser:recentDownloads', wsId),
     openExternal: (wsId, url) => call('browser:openExternal', wsId, url),
+    zoom: (wsId, tabId, dir) => call('browser:zoom', wsId, tabId, dir),
+  },
+  apps: {
+    open: (app, wsId) => call('apps:open', app, wsId),
+    openDownloadPage: (app) => call('apps:openDownloadPage', app),
   },
   terminal: {
     open: (wsId) => call('terminal:open', wsId),

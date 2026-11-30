@@ -6,6 +6,7 @@
 import { dialog, ipcMain, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
 import type { AgentManager } from './agents';
+import { DOWNLOAD_PAGES, EXTERNAL_APPS, type AppLauncher } from './apps';
 import type { AuthService } from './auth';
 import type { AuthBackend } from './auth-backend';
 import { CLIENT_ID_PATTERN } from './local-auth-server';
@@ -42,6 +43,7 @@ export interface Services {
   watcher: ProjectWatcher;
   auth: AuthService;
   backend: AuthBackend;
+  apps: AppLauncher;
   profileRoot: string;
   isAppUrl: (url: string) => boolean;
 }
@@ -89,7 +91,16 @@ export function registerIpc(s: Services): void {
     authServerState: s.auth.serverState,
     authServerError: s.backend.lastError,
     clientIdSource: s.backend.clientIdSource,
+    apps: s.apps.detect(),
   }));
+
+  // 외부 앱 바로 열기. 화면은 앱 이름과 워크스페이스 ID만 보낸다(폴더·실행 파일은 main이 정한다).
+  const App = z.enum(EXTERNAL_APPS);
+  handle('apps:open', z.tuple([App, WsId.nullable()]), async ([app, wsId]) => {
+    const folder = app === 'vscode' && wsId ? s.workspaces.get(wsId).localPath : null;
+    return { opened: await s.apps.open(app, folder) };
+  });
+  handle('apps:openDownloadPage', z.tuple([App]), ([app]) => shell.openExternal(DOWNLOAD_PAGES[app]));
 
   // Cadora 계정(API.md §1.1·§3). 토큰·기기 코드는 돌려주지 않는다.
   handle('team:login', z.tuple([]), () => s.auth.login());
@@ -154,6 +165,7 @@ export function registerIpc(s: Services): void {
   handle('browser:openDownloadFolder', z.tuple([WsId]), ([wsId]) => s.browser.openDownloadFolder(wsId));
   handle('browser:recentDownloads', z.tuple([WsId]), ([wsId]) => s.browser.recentDownloads(wsId));
   handle('browser:openExternal', z.tuple([WsId, Url]), ([wsId, url]) => s.browser.openExternal(wsId, s.profileRoot, url));
+  handle('browser:zoom', z.tuple([WsId, TabId, z.enum(['in', 'out', 'reset'])]), ([wsId, tabId, dir]) => s.browser.zoom(wsId, tabId, dir));
 
   // 터미널
   handle('terminal:open', z.tuple([WsId]), async ([wsId]) => {
