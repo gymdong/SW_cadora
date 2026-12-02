@@ -40,9 +40,11 @@ class TeamIntegrationTest {
     }
     @AfterEach void cleanup() {db.update("DELETE FROM workspaces WHERE id=?",ws);for(String user:List.of(a,b,c))db.update("DELETE FROM users WHERE id=?",user);}
     @Test void inviteRaceViewerFilteringAndLastLeader() throws Exception {
+        assertThat(ws).matches("c[a-z0-9]{24}");
         assertThat(api.get(authA,ws).myRole()).isEqualTo("LEADER");
         assertThatThrownBy(()->api.removeMember(authA,ws,a)).isInstanceOf(TeamController.Failure.class).satisfies(e->assertThat(((TeamController.Failure)e).code).isEqualTo("last_leader"));
         var invitation=(TeamController.Invitation)api.invite(authA,ws,node("{\"role\":\"VIEWER\",\"expiresInHours\":1}")).getBody();
+        assertThat(invitation.id()).matches("c[a-z0-9]{24}");
         try(var pool=Executors.newFixedThreadPool(2)) {
             var gate=new CountDownLatch(1);
             var one=pool.submit(()->acceptAfter(gate,authB,invitation.code()));
@@ -66,6 +68,9 @@ class TeamIntegrationTest {
             assertThat(List.of(one.get(10,TimeUnit.SECONDS),two.get(10,TimeUnit.SECONDS))).containsExactlyInAnyOrder("ok","config_conflict");}
         assertThat(api.currentConfig(authA,ws).version()).isEqualTo(1);
         assertThat(api.history(authA,ws,20)).hasSize(1);
+        api.putConfig(authA,ws,node("{\"baseVersion\":1,\"config\":"+CONFIG+",\"summary\":\"Second\"}"));
+        assertThat(api.getConfig(authA,ws,1).version()).isEqualTo(1);
+        assertThat(api.history(authA,ws,20)).extracting(TeamController.History::version).containsExactly(2,1);
     }
     private String putAfter(CountDownLatch gate,JsonNode payload) throws InterruptedException {gate.await();try{api.putConfig(authA,ws,payload);return "ok";}catch(TeamController.Failure e){return e.code;}}
     @Test void existingMemberKeepsRoleExpiredInvitesFailAndSyncIsStored() {
@@ -82,5 +87,17 @@ class TeamIntegrationTest {
         db.update("UPDATE invites SET expires_at=UTC_TIMESTAMP(6) WHERE id=?",expired.id());
         assertThatThrownBy(()->api.accept(authC,expired.code(),node("{}"))).isInstanceOf(TeamController.Failure.class).satisfies(e->assertThat(((TeamController.Failure)e).code).isEqualTo("invite_expired"));
         assertThat(api.list(authC)).isEmpty();
+        var revoked=(TeamController.Invitation)api.invite(authA,ws,node("{\"role\":\"MEMBER\",\"expiresInHours\":1}")).getBody();
+        api.revoke(authA,revoked.id());
+        assertThatThrownBy(()->api.accept(authC,revoked.code(),node("{}"))).isInstanceOf(TeamController.Failure.class).satisfies(e->assertThat(((TeamController.Failure)e).code).isEqualTo("invite_expired"));
     }
+    @Test void concurrentLeaderDeparturesLeaveOneLeader() throws Exception {
+        var invite=(TeamController.Invitation)api.invite(authA,ws,node("{\"role\":\"MEMBER\",\"expiresInHours\":1}")).getBody();
+        api.accept(authB,invite.code(),node("{}"));api.changeRole(authA,ws,b,node("{\"role\":\"LEADER\"}"));
+        try(var pool=Executors.newFixedThreadPool(2)) {var gate=new CountDownLatch(1);
+            var one=pool.submit(()->removeAfter(gate,authA,a));var two=pool.submit(()->removeAfter(gate,authB,b));gate.countDown();
+            assertThat(List.of(one.get(10,TimeUnit.SECONDS),two.get(10,TimeUnit.SECONDS))).containsExactlyInAnyOrder("ok","last_leader");}
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM memberships WHERE workspace_id=? AND role='LEADER'",Integer.class,ws)).isEqualTo(1);
+    }
+    private String removeAfter(CountDownLatch gate,String auth,String target) throws InterruptedException {gate.await();try{api.removeMember(auth,ws,target);return "ok";}catch(TeamController.Failure e){return e.code;}}
 }

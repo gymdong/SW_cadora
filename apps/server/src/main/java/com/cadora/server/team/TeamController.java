@@ -4,6 +4,7 @@ import com.cadora.server.auth.TokenService;
 import com.cadora.server.protocol.ConfigValidator;
 import com.cadora.server.protocol.DomainValidator;
 import com.cadora.server.rules.PrivacyCheck;
+import io.github.thibaultmeyer.cuid.CUID;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -61,14 +62,14 @@ public class TeamController {
     private static Failure missing() { return new Failure(HttpStatus.NOT_FOUND,"not_found"); }
     private static Failure forbidden() { return new Failure(HttpStatus.FORBIDDEN,"forbidden"); }
     private String user(String header) {
-        if (header == null || !header.startsWith("Bearer ")) throw new Failure(HttpStatus.UNAUTHORIZED,"unauthenticated");
+        if (header == null || !header.startsWith("Bearer ") || header.length() <= 7 || header.substring(7).isBlank()) throw new Failure(HttpStatus.UNAUTHORIZED,"unauthenticated");
         try {
             String id=tokens.authenticate(header.substring(7));
             if (db.queryForObject("SELECT COUNT(*) FROM users WHERE id=?",Integer.class,id)==0) throw new Failure(HttpStatus.UNAUTHORIZED,"unauthenticated");
             return id;
         } catch (JwtException e) { throw new Failure(HttpStatus.UNAUTHORIZED,"unauthenticated"); }
     }
-    private static String id() { return UUID.randomUUID().toString(); }
+    private static String id() { return CUID.randomCUID1().toString(); }
     private static String string(JsonNode n, String key) { if (n==null || !n.isObject() || !n.has(key) || !n.get(key).isString()) throw bad(); return n.get(key).asString(); }
     private static void fields(JsonNode n, Set<String> required, Set<String> allowed) { if(n==null || !n.isObject() || !n.propertyNames().containsAll(required) || !allowed.containsAll(n.propertyNames())) throw bad(); }
     private static String name(JsonNode n) { String s=string(n,"name").strip(); if (s.isEmpty() || s.codePointCount(0,s.length())>100) throw bad(); return s; }
