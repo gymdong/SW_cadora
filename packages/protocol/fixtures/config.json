@@ -1,0 +1,133 @@
+[
+  {
+    "kind": "shared",
+    "valid": true,
+    "value": {
+      "repo": null,
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [
+        {
+          "name": "DB_PASSWORD"
+        }
+      ],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": null,
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [
+        {
+          "name": "DB_PASSWORD",
+          "value": "secret"
+        }
+      ],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "viewer",
+    "valid": true,
+    "value": {
+      "repo": null,
+      "pinnedTabs": [],
+      "materials": [],
+      "services": []
+    }
+  },
+  {
+    "kind": "viewer",
+    "valid": false,
+    "value": {
+      "repo": null,
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "scripts": []
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": {
+        "url": "https://alice:secret@example.com/repo",
+        "baseBranch": "main"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [
+        {
+          "name": "DB_PASSWORD"
+        }
+      ],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": true,
+    "value": {
+      "repo": {
+        "url": "git@github.com:team/repo.git",
+        "baseBranch": "main"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [
+        {
+          "name": "DB_PASSWORD"
+        }
+      ],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": {
+        "url": "https://ali\nce:secret@example.com/repo",
+        "baseBranch": "main"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [
+        {
+          "name": "DB_PASSWORD"
+        }
+      ],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  }
+]

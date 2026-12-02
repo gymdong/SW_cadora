@@ -1,0 +1,7 @@
+[
+ {"valid":true,"value":{"error":{"code":"forbidden","message":"denied"}}},
+ {"valid":true,"value":{"error":{"code":"config_conflict","message":"stale","details":{"current":13}}}},
+ {"valid":false,"value":{"error":{"code":"","message":"error"}}},
+ {"valid":false,"value":{"error":{"code":"forbidden"}}},
+ {"valid":false,"value":{"error":{"code":"forbidden","message":"error","details":[]}}}
+]

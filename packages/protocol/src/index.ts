@@ -28,3 +28,7 @@ export { alertSchema } from './domain';
 export { configUpdatedSchema, memberUpdatedSchema, presenceSchema, serverErrorSchema, serverEventSchema } from './websocket';
 export { alertCausedSchema, alertMessageSchema, clientWsMessageSchema, pongSchema, serverWsMessageSchema } from './websocket';
 export { configHistoryLimitSchema, eventLimitSchema, taskTitleSchema, workspaceNameSchema } from './inputs';
+export { agentRunInfoSchema, configSnapshotSchema } from './domain';
+export { snapshotSchema } from './snapshot';
+export type { SyncSnapshot } from './snapshot';
+export { alertActionSchema, alertFeedbackSchema, authPendingSchema, authSuccessSchema, deviceCodeSchema, devicePollSchema, inviteRequestSchema, privacySettingSchema, refreshRequestSchema, tokenPairSchema, workspaceCreateSchema, workspaceDetailSchema, workspacePatchSchema } from './rest';

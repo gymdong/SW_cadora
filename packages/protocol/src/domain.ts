@@ -16,12 +16,13 @@ export type User = z.infer<typeof userSchema>;
 export type Workspace = z.infer<typeof workspaceSchema>;
 export type Member = z.infer<typeof memberSchema>;
 
-const linkSchema = z.strictObject({ id: z.string(), title: z.string(), url: z.string() });
+export const safeUrlSchema = z.string().max(2048).refine((url) => ![...url].some((char) => char.codePointAt(0)! <= 32 || char.codePointAt(0) === 127) && !/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*@/.test(url));
+const linkSchema = z.strictObject({ id: z.string(), title: z.string(), url: safeUrlSchema });
 export const sharedConfigSchema = z.strictObject({
-  repo: z.strictObject({ url: z.string(), baseBranch: z.string() }).nullable(),
+  repo: z.strictObject({ url: safeUrlSchema, baseBranch: z.string() }).nullable(),
   scripts: z.array(z.strictObject({ id: z.string(), name: z.string(), command: z.string(), autoStart: z.boolean(), requiresApproval: z.boolean(), port: z.number().int().optional(), host: z.string().optional() })),
   pinnedTabs: z.array(linkSchema), materials: z.array(linkSchema),
-  services: z.array(z.strictObject({ id: z.string(), name: z.string(), url: z.string() })),
+  services: z.array(z.strictObject({ id: z.string(), name: z.string(), url: safeUrlSchema })),
   aiRules: z.strictObject({ path: z.string(), content: z.string() }).nullable(),
   secrets: z.array(z.strictObject({ name: z.string() })),
   watch: z.strictObject({ extraIgnore: z.array(z.string()) }),
@@ -36,3 +37,9 @@ export const alertSchema = z.strictObject({
   rule: z.string(), evidence: z.array(z.uuidv4()).min(1), actions: z.array(z.enum(['notify', 'evidence', 'restart', 'peek', 'dismiss'])),
   status: z.enum(['new', 'dismissed', 'notified', 'handled']), createdAt: z.iso.datetime({ offset: true }),
 });
+export const agentRunInfoSchema = z.strictObject({
+  id: z.uuidv4(), workspaceId: z.string().min(1), userId: z.string().min(1), tool: z.enum(['claude-code', 'codex', 'other']),
+  taskTitle: z.string().nullable(), branch: z.string(), runStatus: z.enum(['running', 'stopped', 'exited', 'error']),
+  agentStatus: agentStatusSchema, observe: z.enum(['hooks', 'herdr', 'process']), lastActivityAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export const configSnapshotSchema = z.strictObject({ version: z.number().int().positive(), config: sharedConfigSchema, authorId: z.string().min(1), createdAt: z.iso.datetime({ offset: true }) });

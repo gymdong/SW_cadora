@@ -45,7 +45,7 @@ public final class ServerWsValidator {
             default -> false;
         };
     }
-    private static boolean alert(JsonNode n) {
+    static boolean alert(JsonNode n) {
         Set<String> required = Set.of("id", "workspaceId", "recipientId", "key", "type", "severity", "title", "fromUserId", "rule", "evidence", "actions", "status", "createdAt");
         if (!containsOnly(n, required, Set.of("file", "branch", "myRunId", "otherRunId"))) return false;
         for (String name : Set.of("id", "workspaceId", "recipientId", "key", "fromUserId")) if (!id(n.get(name))) return false;
