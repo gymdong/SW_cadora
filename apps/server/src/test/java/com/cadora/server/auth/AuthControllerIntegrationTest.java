@@ -23,6 +23,7 @@ class AuthControllerIntegrationTest {
         var loginResponse = controller.devLogin(new AuthController.LoginRequest("Test user"));
         assertThat(loginResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
         var login = (AuthController.Login) loginResponse.getBody();
+        assertThat(login.user().id()).matches("c[a-z0-9]{24}");
         try {
             assertThat(controller.me("Bearer " + login.accessToken()).getStatusCode()).isEqualTo(HttpStatus.OK);
             var rotated = (AuthController.TokenPair) controller.refresh(new AuthController.TokenRequest(login.refreshToken())).getBody();

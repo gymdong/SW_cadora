@@ -43,11 +43,27 @@ class RefreshSessionsIntegrationTest {
         assertThat(initial.expiresAt()).isEqualTo(NOW.plusSeconds(30L * 24 * 3600));
         String stored = jdbc.queryForObject("SELECT token_hash FROM refresh_sessions WHERE user_id=?", String.class, userId);
         assertThat(stored).isEqualTo(TokenService.hashRefreshToken(initial.token())).isNotEqualTo(initial.token());
+        assertThat(jdbc.queryForObject("SELECT id FROM refresh_sessions WHERE user_id=?",String.class,userId)).matches("c[a-z0-9]{24}");
+        assertThat(jdbc.queryForObject("SELECT family_id FROM refresh_sessions WHERE user_id=?",String.class,userId)).matches("c[a-z0-9]{24}");
         RefreshSessions.Rotation rotation = service.rotate(initial.token());
         assertThat(rotation.status()).isEqualTo(RefreshSessions.Status.SUCCESS);
         assertThat(rotation.issued().expiresAt()).isEqualTo(initial.expiresAt());
         assertThat(service.rotate(initial.token()).status()).isEqualTo(RefreshSessions.Status.REUSED);
         assertThat(service.rotate(rotation.issued().token()).status()).isEqualTo(RefreshSessions.Status.REUSED);
+    }
+
+    @Test
+    void legacyUuidSessionsContinueToRotate() {
+        RefreshSessions service=service(NOW);
+        String token=service.create(userId).token();
+        String family=UUID.randomUUID().toString();
+        dbLegacySession(token,family);
+        var result=service.rotate(token);
+        assertThat(result.status()).isEqualTo(RefreshSessions.Status.SUCCESS);
+        assertThat(jdbc.queryForObject("SELECT family_id FROM refresh_sessions WHERE token_hash=?",String.class,TokenService.hashRefreshToken(result.issued().token()))).isEqualTo(family);
+    }
+    private void dbLegacySession(String token,String family) {
+        jdbc.update("UPDATE refresh_sessions SET id=?,family_id=? WHERE token_hash=?",UUID.randomUUID().toString(),family,TokenService.hashRefreshToken(token));
     }
 
     @Test

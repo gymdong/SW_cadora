@@ -4,11 +4,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
+import io.github.thibaultmeyer.cuid.CUID;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.env.Environment;
-import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -38,14 +39,26 @@ public class AuthController {
     public AuthController(JdbcTemplate jdbc, PlatformTransactionManager manager, Environment environment,
             @Value("${cadora.auth.signing-key}") String key,
             @Value("${cadora.auth.dev-login-enabled:false}") boolean enabled) {
+        this(jdbc,manager,environment,key,enabled,new GithubDeviceFlow.HttpProvider());
+    }
+
+    @Autowired
+    public AuthController(JdbcTemplate jdbc, PlatformTransactionManager manager, Environment environment,
+            @Value("${cadora.auth.signing-key}") String key,
+            @Value("${cadora.auth.dev-login-enabled:false}") boolean enabled,
+            ObjectProvider<GithubDeviceFlow.Provider> provider) {
+        this(jdbc,manager,environment,key,enabled,provider.getIfAvailable(GithubDeviceFlow.HttpProvider::new));
+    }
+
+    private AuthController(JdbcTemplate jdbc, PlatformTransactionManager manager, Environment environment,
+            String key, boolean enabled, GithubDeviceFlow.Provider provider) {
         this.jdbc = jdbc;
         this.transactions = new TransactionTemplate(manager);
         Clock clock = Clock.systemUTC();
         this.tokens = new TokenService(key.getBytes(StandardCharsets.UTF_8), clock);
         this.sessions = new RefreshSessions(jdbc, transactions, tokens, clock);
-        this.github = new GithubDeviceFlow(environment.getProperty("cadora.auth.github-client-id", ""), new GithubDeviceFlow.HttpProvider(), clock);
-        this.devLogin = enabled && !"production".equalsIgnoreCase(environment.getProperty("NODE_ENV", ""))
-            && !environment.acceptsProfiles(Profiles.of("production"));
+        this.github = new GithubDeviceFlow(environment.getProperty("cadora.auth.github-client-id", ""), provider, clock);
+        this.devLogin = DevLoginPolicy.enabled(environment,enabled);
     }
 
     record DeviceRequest(String deviceCode) {}
@@ -66,7 +79,7 @@ public class AuthController {
                 case "expired" -> error(HttpStatus.GONE,"device_expired");
                 case "slow_down" -> ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of("error",Map.of("code","slow_down","message","slow_down","details",Map.of("retryAfterSeconds",result.retryAfter()))));
                 case "success" -> transactions.execute(status->{
-                    var identity=result.identity(); String newId=UUID.randomUUID().toString();
+                    var identity=result.identity(); String newId=CUID.randomCUID1().toString();
                     jdbc.update("INSERT INTO users(id,github_id,display_name,avatar_url,created_at) VALUES(?,?,?,?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE display_name=VALUES(display_name),avatar_url=VALUES(avatar_url)",newId,identity.githubId(),identity.displayName(),identity.avatarUrl());
                     User user=jdbc.queryForObject("SELECT id,display_name,avatar_url FROM users WHERE github_id=?",(row,n)->new User(row.getString(1),row.getString(2),row.getString(3)),identity.githubId());
                     var session=sessions.create(user.id()); return ResponseEntity.ok(new Login(tokens.issueAccessToken(user.id()),session.token(),user));
@@ -82,7 +95,7 @@ public class AuthController {
         if (request == null || request.displayName() == null || request.displayName().isBlank() || request.displayName().length() > 100)
             return error(HttpStatus.BAD_REQUEST, "invalid_request");
         return transactions.execute(status -> {
-            User user = new User(UUID.randomUUID().toString(), request.displayName().trim(), null);
+            User user = new User(CUID.randomCUID1().toString(), request.displayName().trim(), null);
             jdbc.update("INSERT INTO users(id,display_name,created_at) VALUES(?,?,UTC_TIMESTAMP(6))", user.id(), user.displayName());
             var session = sessions.create(user.id());
             return ResponseEntity.ok(new Login(tokens.issueAccessToken(user.id()), session.token(), user));

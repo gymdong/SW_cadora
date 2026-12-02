@@ -8,7 +8,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.UUID;
+import io.github.thibaultmeyer.cuid.CUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -32,7 +32,7 @@ public final class RefreshSessions {
     }
 
     public Issued create(String userId) {
-        String familyId = UUID.randomUUID().toString();
+        String familyId = CUID.randomCUID1().toString();
         Instant now = clock.instant();
         return transactions.execute(status -> insert(userId, familyId, now.plus(Duration.ofDays(30)), now));
     }
@@ -84,7 +84,7 @@ public final class RefreshSessions {
     private Issued insert(String userId, String familyId, Instant expiresAt, Instant now) {
         String token = tokens.newRefreshToken();
         jdbc.update("INSERT INTO refresh_sessions(id,user_id,token_hash,family_id,expires_at,created_at) VALUES(?,?,?,?,?,?)",
-            UUID.randomUUID().toString(), userId, TokenService.hashRefreshToken(token), familyId, utc(expiresAt), utc(now));
+            CUID.randomCUID1().toString(), userId, TokenService.hashRefreshToken(token), familyId, utc(expiresAt), utc(now));
         return new Issued(userId, token, expiresAt);
     }
 
