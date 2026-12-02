@@ -29,7 +29,9 @@ public final class TeamCommitBoundary {
             Objects.requireNonNull(message);
         }
     }
-    public record Result<T>(T value, Change change) {}
+    public record Result<T>(T value, Change change, List<Change> additional) {
+        public Result(T value, Change change) { this(value,change,List.of()); }
+    }
     public interface Observer {
         void committed(Change change);
         /** Implementations must close/invalidate the subscription when delivery fails. */
@@ -53,11 +55,12 @@ public final class TeamCommitBoundary {
         int index = stripe(workspace); ReentrantLock lock = locks[index]; lock.lock();
         try {
             Result<T> result = tx.execute(status -> Objects.requireNonNull(work.get()));
-            if (result.change() != null) {
+            List<Change> changes=new ArrayList<>(); if(result.change()!=null) changes.add(result.change()); changes.addAll(result.additional());
+            for(Change emitted:changes) {
                 Set<Observer> active = subscribers.get(index).get(workspace);
                 if (active != null) {
                     for (Observer observer : List.copyOf(active)) {
-                        try { observer.committed(result.change()); }
+                        try { observer.committed(emitted); }
                         catch (RuntimeException failure) {
                             active.remove(observer);
                             try { observer.failed(); } catch (RuntimeException ignored) { /* already invalidated */ }

@@ -21,7 +21,7 @@ public class EventRetention {
     @Scheduled(initialDelayString = "${cadora.events.retention-initial-delay-ms:60000}",
                fixedDelayString = "${cadora.events.retention-delay-ms:3600000}")
     public void pruneExpired() {
-        var ids = db.queryForList("SELECT workspace_id FROM (SELECT workspace_id FROM team_events WHERE received_at <= UTC_TIMESTAMP(6) - INTERVAL 30 DAY UNION SELECT workspace_id FROM event_deduplication WHERE received_at <= UTC_TIMESTAMP(6) - INTERVAL 90 DAY) expired ORDER BY workspace_id LIMIT 100", String.class);
+        var ids = db.queryForList("SELECT workspace_id FROM (SELECT workspace_id FROM team_events WHERE received_at <= UTC_TIMESTAMP(6) - INTERVAL 30 DAY UNION SELECT workspace_id FROM event_deduplication WHERE received_at <= UTC_TIMESTAMP(6) - INTERVAL 90 DAY UNION SELECT workspace_id FROM alerts WHERE created_at <= UTC_TIMESTAMP(6) - INTERVAL 30 DAY) expired ORDER BY workspace_id LIMIT 100", String.class);
         for (String id : ids) {
             try { store.prune(id); }
             catch (EventStore.Rejected e) { if (!e.code.equals("not_found")) throw e; }

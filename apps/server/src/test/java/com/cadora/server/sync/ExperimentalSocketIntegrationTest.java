@@ -10,6 +10,7 @@ import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.UUID;
+import java.util.HashSet;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -22,7 +23,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
-@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"cadora.sync.experimental-socket=true","cadora.auth.signing-key=test-only-signing-key-at-least-32-bytes"})
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"cadora.sync.experimental-socket=true","cadora.sync.experimental-alerts=true","cadora.auth.signing-key=test-only-signing-key-at-least-32-bytes"})
 @EnabledIfEnvironmentVariable(named="CADORA_MYSQL_TEST",matches="true")
 @Import(ExperimentalSocketIntegrationTest.FixtureProvider.class)
 class ExperimentalSocketIntegrationTest {
@@ -258,6 +259,31 @@ class ExperimentalSocketIntegrationTest {
         } finally {
             ownerSocket.sendClose(1000,"done").join(); otherSocket.sendClose(1000,"done").join();
             db.update("DELETE FROM memberships WHERE workspace_id=? AND user_id=?",ws,other); db.update("DELETE FROM users WHERE id=?",other);
+        }
+    }
+    @Test void alertNotificationIsDeliveredOnlyToRecipient() throws Exception {
+        String recipient=UUID.randomUUID().toString(); db.update("INSERT INTO users(id,display_name,created_at) VALUES(?,?,UTC_TIMESTAMP(6))",recipient,"recipient");
+        db.update("INSERT INTO memberships(workspace_id,user_id,role,joined_at) VALUES(?,?,'MEMBER',UTC_TIMESTAMP(6))",ws,recipient);
+        db.update("UPDATE workspaces SET config_version=1 WHERE id=?",ws);
+        db.update("INSERT INTO config_versions(workspace_id,version,config,author_id,summary,created_at) VALUES(?,1,?,?,?,UTC_TIMESTAMP(6))",ws,"{\"repo\":{\"baseBranch\":\"main\"}}",user,"");
+        var eventStore=new EventStore(db,new TransactionTemplate(manager),Clock.systemUTC(),boundary);
+        var run=json.readTree("{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+recipient+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\"agent_run\",\"agentRunId\":\""+UUID.randomUUID()+"\",\"tool\":\"codex\",\"taskTitle\":null,\"branch\":\"main\",\"status\":\"running\",\"observe\":\"process\"}"); eventStore.publish(recipient,run);
+        var actorListener=new Listener(); var recipientListener=new Listener(); var actorSocket=connect(token(Clock.systemUTC()),actorListener);
+        String recipientToken=new TokenService(KEY.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(recipient); var recipientSocket=connect(recipientToken,recipientListener);
+        String hello="{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"1\"}]}";
+        try {
+            actorSocket.sendText(hello,true).join(); recipientSocket.sendText(hello,true).join(); actorListener.messages.poll(5,TimeUnit.SECONDS); recipientListener.messages.poll(5,TimeUnit.SECONDS);
+            String file="{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+user+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\"file_change\",\"agentRunId\":null,\"tool\":null,\"taskTitle\":null,\"branch\":\"feature\",\"relativePath\":\"prisma/schema.prisma\",\"changeType\":\"modified\",\"category\":\"db-schema\",\"source\":\"watcher\"}";
+            actorSocket.sendText("{\"t\":\"event.publish\",\"rid\":\"p\",\"event\":"+file+"}",true).join();
+            var seen=new HashSet<String>(); for(int i=0;i<2;i++) seen.add(json.readTree(recipientListener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()); assertThat(seen).containsExactlyInAnyOrder("event","state.changed");
+            for(int i=0;i<2;i++) assertThat(json.readTree(actorListener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isIn("event","ack");
+            assertThat(actorListener.messages.poll(300,TimeUnit.MILLISECONDS)).isNull();
+            var listRequest=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/workspaces/"+ws+"/alerts")).header("Authorization","Bearer "+recipientToken).GET().build();
+            var response=http.send(listRequest,HttpResponse.BodyHandlers.ofString()); assertThat(response.statusCode()).isEqualTo(200); var alert=json.readTree(response.body()).get(0); assertThat(alert.get("type").asString()).isEqualTo("db");
+            var denied=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/alerts/"+alert.get("id").asString()+"/evidence")).header("Authorization","Bearer "+token(Clock.systemUTC())).GET().build();
+            assertThat(http.send(denied,HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(404);
+        } finally {
+            actorSocket.sendClose(1000,"done").join(); recipientSocket.sendClose(1000,"done").join(); db.update("DELETE FROM workspaces WHERE id=?",ws); db.update("DELETE FROM users WHERE id=?",recipient);
         }
     }
     @Test void expiredTokenClosesIdleConnectionAndInvalidTokenCannotHandshake() throws Exception {

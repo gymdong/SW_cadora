@@ -79,12 +79,13 @@ public final class EventStore {
         db.update("INSERT INTO event_deduplication(event_id,workspace_id,user_id,seq,content_hash,received_at) VALUES(?,?,?,?,?,?)", id, workspace, principal, seq, hash, now);
         db.update("INSERT INTO team_events(workspace_id,seq,state_revision,event,received_at) VALUES(?,?,?,?,?)", workspace, seq, revision, JSON.writeValueAsString(event), now);
         boolean verified=new RunProjection(db).apply(workspace,principal,seq,event);
+        List<TeamCommitBoundary.Change> alerts=new AlertProjection(db).apply(workspace,principal,seq,revision,event,clock.instant(),verified);
         db.update("UPDATE workspaces SET last_event_seq=?,state_revision=? WHERE id=?", seq, revision, workspace);
         ObjectNode message = JSON.createObjectNode();
         message.put("t", "event"); message.put("seq", Long.toString(seq));
         message.put("stateRevision", Long.toString(revision)); message.set("event", event);
         return new TeamCommitBoundary.Result<>(new Ack(Long.toString(seq), false),
-            new TeamCommitBoundary.Change(revision, seq, JSON.writeValueAsString(message),verified?null:principal));
+            new TeamCommitBoundary.Change(revision, seq, JSON.writeValueAsString(message),verified?null:principal),alerts);
     }
     public Replay replay(String principal, String workspace, String afterSeq, int limit) {
         if (afterSeq == null) afterSeq = "0";
@@ -127,6 +128,7 @@ public final class EventStore {
             db.update("UPDATE workspaces SET deleted_event_seq=? WHERE id=?", deleted, workspace);
         }
         db.update("DELETE FROM event_deduplication WHERE workspace_id=? AND received_at<=?", workspace, now.minusDays(90));
+        db.update("DELETE FROM alerts WHERE workspace_id=? AND created_at<=?", workspace, now.minusDays(30));
         return new Workspace(ws.seq(), ws.revision(), deleted);
     }
     private Workspace lock(String workspace) {

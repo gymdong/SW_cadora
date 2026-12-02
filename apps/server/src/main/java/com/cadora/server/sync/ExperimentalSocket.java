@@ -149,7 +149,8 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                 }
             } catch(EventStore.Rejected ignored) { }
         }
-        void cleanup() { if(conflictTimer!=null) conflictTimer.cancel(false); for(Sub sub:teams.values()) sub.close(); teams.clear(); for(Recovery recovery:recoveries.values()) recovery.close(); recoveries.clear(); sender.shutdownNow(); }
+        void startConflictChecks() { synchronized(this) { if(socket.isOpen()) conflictTimer=timers.scheduleWithFixedDelay(() -> enqueue(this::checkConflicts),30,30,TimeUnit.SECONDS); } }
+        void cleanup() { synchronized(this) { if(conflictTimer!=null) { conflictTimer.cancel(false); conflictTimer=null; } } for(Sub sub:teams.values()) sub.close(); teams.clear(); for(Recovery recovery:recoveries.values()) recovery.close(); recoveries.clear(); sender.shutdownNow(); }
     }
     private class Recovery {
         final Connection connection; final String workspace,rid; final SnapshotBuffer buffer;
@@ -270,7 +271,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                 session.getAttributes().put("hello",true); c.send(json.writeValueAsString(response));
                 histories.forEach(Sub::finish);
                 c.enqueue(c::checkConflicts);
-                c.conflictTimer=timers.scheduleWithFixedDelay(() -> c.enqueue(c::checkConflicts),30,30,TimeUnit.SECONDS);
+                c.startConflictChecks();
             } else if(type.equals("snapshot.subscribe")) {
                 String ws=request.get("workspaceId").asString();
                 if(!c.recoverable.contains(ws) || c.recoveries.containsKey(ws)) { error(c,"snapshot_invalid",rid,ws); return; }
