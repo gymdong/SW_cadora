@@ -120,6 +120,8 @@ public class ExperimentalSocket implements WebSocketConfigurer {
         final Map<String,Sub> teams=new ConcurrentHashMap<>();
         final Set<String> recoverable=ConcurrentHashMap.newKeySet();
         final Map<String,Recovery> recoveries=new ConcurrentHashMap<>();
+        final Set<String> reportedConflicts=ConcurrentHashMap.newKeySet();
+        ScheduledFuture<?> conflictTimer;
         final ThreadPoolExecutor sender=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(25100),r -> { Thread t=new Thread(r,"sync-ws-output"); t.setDaemon(true); return t; });
         Connection(WebSocketSession s) { socket=s; token=(String)s.getAttributes().get("token"); principal=(String)s.getAttributes().get("principal"); }
         void enqueue(Runnable task) { try { sender.execute(task); } catch (RejectedExecutionException e) { closeSocket(CloseStatus.SERVER_ERROR); } }
@@ -139,7 +141,15 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                 catch(Exception e) { result.get().cancel(true); closeSocket(CloseStatus.SERVER_ERROR); return false; }
             }
         }
-        void cleanup() { for(Sub sub:teams.values()) sub.close(); teams.clear(); for(Recovery recovery:recoveries.values()) recovery.close(); recoveries.clear(); sender.shutdownNow(); }
+        void checkConflicts() {
+            for(String workspace:teams.keySet()) try {
+                for(String id:events.ownershipConflicts(principal,workspace)) if(reportedConflicts.add(id)) {
+                    ObjectNode message=json.createObjectNode(); message.put("t","error"); message.put("workspaceId",workspace); message.put("code","run_ownership_conflict"); message.put("message","실행 소유권을 확인할 수 없는 이벤트가 있습니다.");
+                    if(!sendAuthorized(workspace,() -> subscriptions.allowed(workspace,token),() -> json.writeValueAsString(message))) break;
+                }
+            } catch(EventStore.Rejected ignored) { }
+        }
+        void cleanup() { if(conflictTimer!=null) conflictTimer.cancel(false); for(Sub sub:teams.values()) sub.close(); teams.clear(); for(Recovery recovery:recoveries.values()) recovery.close(); recoveries.clear(); sender.shutdownNow(); }
     }
     private class Recovery {
         final Connection connection; final String workspace,rid; final SnapshotBuffer buffer;
@@ -147,6 +157,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
         Recovery(Connection c,String ws,String rid) { connection=c; workspace=ws; this.rid=rid; buffer=new SnapshotBuffer(c.socket.getId(),c.principal,ws,Clock.systemUTC()); }
         synchronized boolean install(AutoCloseable handle) { if(closed) { try { handle.close(); } catch(Exception ignored) {} return false; } registration=handle; return true; }
         void receive(TeamCommitBoundary.Change change) {
+            if(change.recipientId()!=null && !change.recipientId().equals(connection.principal)) return;
             var result=buffer.append(new SnapshotBuffer.Change(change.revision(),change.eventSeq(),change.message()));
             if(result==SnapshotBuffer.Append.OVERFLOW) { connection.enqueue(() -> { error(connection,"resync_required",rid,workspace); close(); }); }
             else if(result==SnapshotBuffer.Append.LIVE) connection.enqueue(() -> { if(!connection.sendAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),change::message)) close(); });
@@ -160,7 +171,8 @@ public class ExperimentalSocket implements WebSocketConfigurer {
         Sub(Connection connection,String workspace,long last) { this.connection=connection; this.workspace=workspace; this.last=last; }
         boolean install(AutoCloseable handle) { boolean active; synchronized(this) { active=!closed; if(active) registration=handle; } if(!active) { try { handle.close(); } catch(Exception ignored) {} } return active; }
         synchronized void receive(TeamCommitBoundary.Change change) {
-            if(closed) return;
+            if(closed || (change.recipientId()!=null && !change.recipientId().equals(connection.principal))) return;
+            if(change.eventSeq()!=null && change.message().contains("\"type\":\"agent_run\"")) connection.enqueue(connection::checkConflicts);
             if(replaying) {
                 if(pending.size()>=500) { closed=true; pending.clear(); connection.enqueue(() -> { error(connection,"resync_required",null,workspace); close(); }); }
                 else pending.add(change);
@@ -257,6 +269,8 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                 }
                 session.getAttributes().put("hello",true); c.send(json.writeValueAsString(response));
                 histories.forEach(Sub::finish);
+                c.enqueue(c::checkConflicts);
+                c.conflictTimer=timers.scheduleWithFixedDelay(() -> c.enqueue(c::checkConflicts),30,30,TimeUnit.SECONDS);
             } else if(type.equals("snapshot.subscribe")) {
                 String ws=request.get("workspaceId").asString();
                 if(!c.recoverable.contains(ws) || c.recoveries.containsKey(ws)) { error(c,"snapshot_invalid",rid,ws); return; }

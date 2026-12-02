@@ -78,13 +78,13 @@ public final class EventStore {
         if (!shareTitle && event.has("taskTitle")) event.putNull("taskTitle");
         db.update("INSERT INTO event_deduplication(event_id,workspace_id,user_id,seq,content_hash,received_at) VALUES(?,?,?,?,?,?)", id, workspace, principal, seq, hash, now);
         db.update("INSERT INTO team_events(workspace_id,seq,state_revision,event,received_at) VALUES(?,?,?,?,?)", workspace, seq, revision, JSON.writeValueAsString(event), now);
-        new RunProjection(db).apply(workspace,principal,seq,event);
+        boolean verified=new RunProjection(db).apply(workspace,principal,seq,event);
         db.update("UPDATE workspaces SET last_event_seq=?,state_revision=? WHERE id=?", seq, revision, workspace);
         ObjectNode message = JSON.createObjectNode();
         message.put("t", "event"); message.put("seq", Long.toString(seq));
         message.put("stateRevision", Long.toString(revision)); message.set("event", event);
         return new TeamCommitBoundary.Result<>(new Ack(Long.toString(seq), false),
-            new TeamCommitBoundary.Change(revision, seq, JSON.writeValueAsString(message)));
+            new TeamCommitBoundary.Change(revision, seq, JSON.writeValueAsString(message),verified?null:principal));
     }
     public Replay replay(String principal, String workspace, String afterSeq, int limit) {
         if (afterSeq == null) afterSeq = "0";
@@ -95,11 +95,18 @@ public final class EventStore {
             Workspace ws = lock(workspace); authorize(workspace, principal);
             ws = pruneLocked(workspace, ws);
             if (cursor > 0 && cursor < ws.deleted()) return null;
-            List<Event> rows = db.query("SELECT seq,state_revision,event FROM team_events WHERE workspace_id=? AND seq>? AND received_at>? ORDER BY seq LIMIT ?", (r,n) -> new Event(Long.toString(r.getLong(1)), Long.toString(r.getLong(2)), JSON.readTree(r.getString(3))), workspace, cursor, now().minusDays(30), limit);
+            List<Event> rows = db.query("SELECT e.seq,e.state_revision,e.event FROM team_events e WHERE e.workspace_id=? AND e.seq>? AND e.received_at>? AND (JSON_EXTRACT(e.event,'$.agentRunId') IS NULL OR JSON_TYPE(JSON_EXTRACT(e.event,'$.agentRunId'))='NULL' OR JSON_UNQUOTE(JSON_EXTRACT(e.event,'$.userId'))=? OR EXISTS (SELECT 1 FROM agent_runs r WHERE r.id=JSON_UNQUOTE(JSON_EXTRACT(e.event,'$.agentRunId')) AND r.workspace_id=e.workspace_id AND r.user_id=JSON_UNQUOTE(JSON_EXTRACT(e.event,'$.userId')))) ORDER BY e.seq LIMIT ?", (r,n) -> new Event(Long.toString(r.getLong(1)), Long.toString(r.getLong(2)), JSON.readTree(r.getString(3))), workspace, cursor, now().minusDays(30), principal, limit);
             return new Replay(rows, cursor == 0 && ws.deleted() > 0);
         });
         if (result == null) throw new Rejected("cursor_expired");
         return result;
+    }
+    /** Only the author can query IDs of their own retained events with a proven owner mismatch. */
+    public List<String> ownershipConflicts(String principal,String workspace) {
+        return tx.execute(status -> {
+            lock(workspace); authorize(workspace,principal);
+            return db.query("SELECT JSON_UNQUOTE(JSON_EXTRACT(e.event,'$.id')) FROM team_events e JOIN agent_runs r ON r.id=JSON_UNQUOTE(JSON_EXTRACT(e.event,'$.agentRunId')) WHERE e.workspace_id=? AND JSON_UNQUOTE(JSON_EXTRACT(e.event,'$.userId'))=? AND (r.workspace_id<>e.workspace_id OR r.user_id<>?) AND e.received_at>? ORDER BY e.seq",(r,n)->r.getString(1),workspace,principal,principal,now().minusDays(30));
+        });
     }
     public List<JsonNode> runs(String principal,String workspace,boolean active) {
         return tx.execute(status -> { lock(workspace); authorize(workspace,principal); return new RunProjection(db).list(workspace,active); });

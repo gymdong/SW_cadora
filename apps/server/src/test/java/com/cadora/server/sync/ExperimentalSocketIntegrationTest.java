@@ -234,6 +234,32 @@ class ExperimentalSocketIntegrationTest {
         assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("seq").asString()).isEqualTo("8");
         socket.sendClose(1000,"done").join();
     }
+    @Test void unknownRunEventStaysPrivateAndOnlyItsAuthorReceivesMismatchNotice() throws Exception {
+        String other=UUID.randomUUID().toString(), run=UUID.randomUUID().toString();
+        db.update("INSERT INTO users(id,display_name,created_at) VALUES(?,?,UTC_TIMESTAMP(6))",other,"other");
+        db.update("INSERT INTO memberships(workspace_id,user_id,role,joined_at) VALUES(?,?,'MEMBER',UTC_TIMESTAMP(6))",ws,other);
+        var ownerListener=new Listener(); var otherListener=new Listener();
+        var ownerSocket=connect(token(Clock.systemUTC()),ownerListener);
+        String otherToken=new TokenService(KEY.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(other);
+        var otherSocket=connect(otherToken,otherListener);
+        String hello="{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"0\"}]}";
+        try {
+            ownerSocket.sendText(hello,true).join(); otherSocket.sendText(hello,true).join(); ownerListener.messages.poll(5,TimeUnit.SECONDS); otherListener.messages.poll(5,TimeUnit.SECONDS);
+            String pending="{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+other+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\"agent_status\",\"agentRunId\":\""+run+"\",\"status\":\"working\",\"source\":\"hook\"}";
+            otherSocket.sendText("{\"t\":\"event.publish\",\"rid\":\"p\",\"event\":"+pending+"}",true).join();
+            assertThat(otherListener.messages.poll(5,TimeUnit.SECONDS)).isNotNull(); assertThat(otherListener.messages.poll(5,TimeUnit.SECONDS)).isNotNull();
+            assertThat(ownerListener.messages.poll(300,TimeUnit.MILLISECONDS)).isNull();
+            String start="{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+user+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\"agent_run\",\"agentRunId\":\""+run+"\",\"tool\":\"codex\",\"taskTitle\":null,\"branch\":\"main\",\"status\":\"running\",\"observe\":\"process\"}";
+            ownerSocket.sendText("{\"t\":\"event.publish\",\"rid\":\"r\",\"event\":"+start+"}",true).join();
+            boolean conflict=false; for(int i=0;i<2;i++) { var m=json.readTree(otherListener.messages.poll(5,TimeUnit.SECONDS)); if(m.has("code") && m.get("code").asString().equals("run_ownership_conflict")) conflict=true; }
+            assertThat(conflict).isTrue();
+            for(int i=0;i<2;i++) assertThat(json.readTree(ownerListener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isIn("ack","event");
+            assertThat(ownerListener.messages.poll(300,TimeUnit.MILLISECONDS)).isNull();
+        } finally {
+            ownerSocket.sendClose(1000,"done").join(); otherSocket.sendClose(1000,"done").join();
+            db.update("DELETE FROM memberships WHERE workspace_id=? AND user_id=?",ws,other); db.update("DELETE FROM users WHERE id=?",other);
+        }
+    }
     @Test void expiredTokenClosesIdleConnectionAndInvalidTokenCannotHandshake() throws Exception {
         assertThatThrownBy(() -> connect("invalid",new Listener())).isInstanceOf(CompletionException.class);
         var listener=new Listener(); var clock=Clock.offset(Clock.systemUTC(),Duration.ofSeconds(-897));

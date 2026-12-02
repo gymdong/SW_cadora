@@ -38,18 +38,37 @@ class RunProjectionIntegrationTest {
     JsonNode event(String owner,String type,String extra) { return json.readTree("{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+owner+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\""+type+"\",\"agentRunId\":\""+run+"\","+extra+"}"); }
     @Test void lateStatusIsAttachedOnlyToOwnerAndDuplicateIsIdempotent() throws Exception {
         var status=event(user,"agent_status","\"status\":\"working\",\"source\":\"hook\""); store.publish(user,status);
-        store.publish(outsider,event(outsider,"agent_status","\"status\":\"done\",\"source\":\"hook\""));
+        var foreign=event(outsider,"agent_status","\"status\":\"done\",\"source\":\"hook\""); store.publish(outsider,foreign);
+        assertThat(store.replay(user,ws,"0",100).events()).extracting(EventStore.Event::seq).containsExactly("1");
+        assertThat(store.replay(outsider,ws,"0",100).events()).extracting(EventStore.Event::seq).containsExactly("2");
         assertThat(store.runs(user,ws,false)).isEmpty();
         var start=event(user,"agent_run","\"tool\":\"codex\",\"taskTitle\":\"private\",\"branch\":\"main\",\"status\":\"running\",\"observe\":\"process\"");
         store.publish(user,start); var summary=store.runs(user,ws,true).getFirst();
         assertThat(summary.get("agentStatus").asString()).isEqualTo("working"); assertThat(summary.get("taskTitle").isNull()).isTrue();
+        assertThat(store.ownershipConflicts(outsider,ws)).containsExactly(foreign.get("id").asString());
+        assertThat(store.ownershipConflicts(user,ws)).isEmpty();
+        assertThat(store.replay(user,ws,"0",100).events()).extracting(EventStore.Event::seq).containsExactly("1","3");
         assertThat(store.publish(user,start).duplicate()).isTrue();
         assertThatThrownBy(() -> store.publish(outsider,event(outsider,"agent_activity","\"activity\":\"turn_end\""))).hasMessage("forbidden");
         assertThat(db.queryForObject("SELECT COUNT(*) FROM team_events WHERE workspace_id=?",Integer.class,ws)).isEqualTo(3);
         assertThatThrownBy(() -> store.runs(viewer,ws,false)).hasMessage("forbidden");
         var mvc=MockMvcBuilders.standaloneSetup(new EventController(db,manager,key)).build();
         String token=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user);
+        mvc.perform(get("/v1/workspaces/"+ws+"/events").header("Authorization","Bearer "+token)).andExpect(status().isOk()).andExpect(jsonPath("$[0].seq").value("1")).andExpect(jsonPath("$[1].seq").value("3"));
         mvc.perform(get("/v1/workspaces/"+ws+"/runs").header("Authorization","Bearer "+token).param("active","true")).andExpect(status().isOk()).andExpect(jsonPath("$[0].agentStatus").value("working"));
+    }
+    @Test void crossTeamRunMismatchRemainsPrivateAndIsReportedOnlyToAuthor() {
+        var pending=event(outsider,"agent_status","\"status\":\"working\",\"source\":\"hook\""); store.publish(outsider,pending);
+        String second=UUID.randomUUID().toString();
+        db.update("INSERT INTO workspaces(id,name,type,created_at) VALUES(?,?,?,UTC_TIMESTAMP(6))",second,"other","CUSTOM");
+        db.update("INSERT INTO memberships(workspace_id,user_id,role,joined_at) VALUES(?,?,'MEMBER',UTC_TIMESTAMP(6))",second,user);
+        try {
+            var start=(tools.jackson.databind.node.ObjectNode)event(user,"agent_run","\"tool\":\"codex\",\"taskTitle\":null,\"branch\":\"main\",\"status\":\"running\",\"observe\":\"process\""); start.put("workspaceId",second);
+            store.publish(user,start);
+            assertThat(store.ownershipConflicts(outsider,ws)).containsExactly(pending.get("id").asString());
+            assertThat(store.ownershipConflicts(user,ws)).isEmpty();
+            assertThat(store.replay(user,ws,"0",100).events()).isEmpty();
+        } finally { db.update("DELETE FROM workspaces WHERE id=?",second); }
     }
     @Test void projectionFailureRollsBackEventDedupAndSequence() {
         db.execute("ALTER TABLE agent_runs ADD CONSTRAINT run_test_failure CHECK (run_status <> 'error')");
