@@ -51,6 +51,18 @@ class RefreshSessionsIntegrationTest {
     }
 
     @Test
+    void logoutRejectsAnotherUserAndRevokesOnlyTheSelectedFamily() {
+        RefreshSessions service = service(NOW);
+        String first = service.create(userId).token();
+        String second = service.create(userId).token();
+        assertThat(service.logout(first, "another-user")).isEqualTo(RefreshSessions.Logout.FORBIDDEN);
+        assertThat(service.logout(first, userId)).isEqualTo(RefreshSessions.Logout.SUCCESS);
+        assertThat(service.logout(first, userId)).isEqualTo(RefreshSessions.Logout.INVALID);
+        assertThat(service.rotate(first).status()).isEqualTo(RefreshSessions.Status.REUSED);
+        assertThat(service.rotate(second).status()).isEqualTo(RefreshSessions.Status.SUCCESS);
+    }
+
+    @Test
     void expiredTokensCannotRotate() {
         RefreshSessions.Issued initial = service(NOW).create(userId);
         assertThat(service(initial.expiresAt()).rotate(initial.token()).status()).isEqualTo(RefreshSessions.Status.EXPIRED);
