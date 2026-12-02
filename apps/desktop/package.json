@@ -11,7 +11,8 @@
     "build": "electron-vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p src/renderer/tsconfig.json --noEmit",
     "test": "vitest run",
-    "dist": "electron-vite build && electron-builder --publish never"
+    "dist": "electron-vite build && electron-builder --publish never",
+    "test:ipc": "install-electron && rolldown tests/ipc-smoke-preload.ts --format cjs --platform node --external electron --file out/ipc-smoke/preload.cjs && electron tests/ipc-smoke-main.cjs"
   },
   "devDependencies": {
     "@cadora/core": "^0.0.0",
@@ -24,6 +25,7 @@
     "electron-vite": "^6.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "rolldown": "^1.2.19",
     "vite": "^8.4.0"
   }
 }

@@ -28,8 +28,12 @@ export default defineConfig(
 
   // 설정 파일과 Node에서 도는 코드(데스크톱 main·preload)
   {
-    files: ['*.{js,ts}', 'apps/*/*.config.ts', 'apps/desktop/src/{main,preload}/**/*.ts'],
+    files: ['*.{js,ts}', 'apps/*/*.config.ts', 'apps/desktop/src/{main,preload}/**/*.ts', 'apps/desktop/tests/**/*.{ts,cjs}'],
     languageOptions: { globals: globals.node },
+  },
+  {
+    files: ['apps/desktop/tests/**/*.cjs'],
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
   },
 
   // 공통 패키지: 데스크톱이 쓰는 순수 TypeScript. Java 서버는 같은 규칙·계약을 따로 구현한다 (ARCHITECTURE §2.1)

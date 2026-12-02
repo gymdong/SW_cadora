@@ -51,6 +51,9 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Electron sandbox IPC smoke test
+        run: npm run test:ipc -w @cadora/desktop
+
   server-test:
     name: server-test (Java 26, MySQL 8.4)
     runs-on: ubuntu-latest
