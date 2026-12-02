@@ -242,5 +242,74 @@
       "files": []
     },
     "expected": []
+  },
+  {
+    "name": "BOM separates title words",
+    "input": {
+      "viewerId": "b",
+      "baseBranch": "main",
+      "runs": [
+        {
+          "id": "rb",
+          "userId": "b",
+          "active": true,
+          "title": "api﻿server",
+          "startEventId": "eb"
+        },
+        {
+          "id": "ra",
+          "userId": "a",
+          "active": true,
+          "title": "api server",
+          "startEventId": "ea"
+        }
+      ],
+      "files": []
+    },
+    "expected": [
+      {
+        "key": "sim|rb|ra",
+        "type": "sim",
+        "severity": "medium",
+        "title": "비슷한 작업",
+        "rule": "작업 제목 유사도 100%",
+        "fromUserId": "a",
+        "myRunId": "rb",
+        "otherRunId": "ra",
+        "evidence": [
+          "eb",
+          "ea"
+        ],
+        "actions": [
+          "peek",
+          "dismiss"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "NEL is not a title delimiter",
+    "input": {
+      "viewerId": "b",
+      "baseBranch": "main",
+      "runs": [
+        {
+          "id": "rb",
+          "userId": "b",
+          "active": true,
+          "title": "apiserver",
+          "startEventId": "eb"
+        },
+        {
+          "id": "ra",
+          "userId": "a",
+          "active": true,
+          "title": "api server",
+          "startEventId": "ea"
+        }
+      ],
+      "files": []
+    },
+    "expected": []
   }
 ]

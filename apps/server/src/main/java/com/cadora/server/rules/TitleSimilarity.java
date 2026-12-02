@@ -8,7 +8,8 @@ import java.util.regex.Pattern;
 /** 프로토타입의 Jaccard 제목 유사도 규칙. */
 public final class TitleSimilarity {
     private static final Set<String> STOPWORDS = Set.of("구현", "작업", "기능", "수정", "추가", "개발", "만들기", "처리", "및", "개선");
-    private static final Pattern DELIMITERS = Pattern.compile("[\\s·,./\\-_()\\[\\]]+", Pattern.UNICODE_CHARACTER_CLASS);
+    // ECMAScript의 \s 집합을 사용해 TypeScript와 같은 제목을 토큰화한다.
+    private static final Pattern DELIMITERS = Pattern.compile("[\\x{0009}-\\x{000D}\\x{0020}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}·,./\\-_()\\[\\]]+");
     private TitleSimilarity() {}
 
     public static double score(String first, String second) {
