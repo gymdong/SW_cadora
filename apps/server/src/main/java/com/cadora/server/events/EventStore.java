@@ -80,13 +80,15 @@ public final class EventStore {
         if (!afterSeq.matches("0|[1-9][0-9]*") || limit < 1 || limit > 500) throw new Rejected("invalid_request");
         final long cursor;
         try { cursor = Long.parseLong(afterSeq); } catch (NumberFormatException e) { throw new Rejected("invalid_request"); }
-        return tx.execute(s -> {
+        Replay result = tx.execute(s -> {
             Workspace ws = lock(workspace); authorize(workspace, principal);
             ws = pruneLocked(workspace, ws);
-            if (cursor > 0 && cursor < ws.deleted()) throw new Rejected("cursor_expired");
+            if (cursor > 0 && cursor < ws.deleted()) return null;
             List<Event> rows = db.query("SELECT seq,state_revision,event FROM team_events WHERE workspace_id=? AND seq>? AND received_at>? ORDER BY seq LIMIT ?", (r,n) -> new Event(Long.toString(r.getLong(1)), Long.toString(r.getLong(2)), JSON.readTree(r.getString(3))), workspace, cursor, now().minusDays(30), limit);
             return new Replay(rows, cursor == 0 && ws.deleted() > 0);
         });
+        if (result == null) throw new Rejected("cursor_expired");
+        return result;
     }
     /** Run periodically; deletion and its high-water mark share the workspace lock. */
     public void prune(String workspace) {
