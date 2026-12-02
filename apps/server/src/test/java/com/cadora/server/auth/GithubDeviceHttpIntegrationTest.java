@@ -69,6 +69,12 @@ class GithubDeviceHttpIntegrationTest {
         assertThat(JSON.readTree(malformed.body()).get("error").get("code").asString()).isEqualTo("not_found");
         assertThat(post("/auth/dev-login","x".repeat(1024*1024+1)).statusCode()).isEqualTo(404);
     }
+    @Test void authRejectsUnknownAndNonStringFields() throws Exception {
+        assertThat(post("/auth/github/device","{\"extra\":true}").statusCode()).isEqualTo(400);
+        assertThat(post("/auth/github/poll","{\"deviceCode\":12}").statusCode()).isEqualTo(400);
+        assertThat(post("/auth/refresh","{\"refreshToken\":\"x\",\"extra\":true}").statusCode()).isEqualTo(400);
+        assertThat(post("/auth/refresh","{\"refreshToken\":123}").statusCode()).isEqualTo(400);
+    }
     private JsonNode login() throws Exception {
         var start=post("/auth/github/device","{}"); assertThat(start.statusCode()).isEqualTo(200);
         assertThat(JSON.readTree(start.body()).get("deviceCode").asString()).isEqualTo("mock-device");

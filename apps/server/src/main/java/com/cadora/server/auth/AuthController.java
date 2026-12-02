@@ -17,6 +17,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.security.oauth2.jwt.JwtException;
+import tools.jackson.databind.JsonNode;
 
 @RestController
 @RequestMapping("/v1")
@@ -63,13 +64,18 @@ public class AuthController {
 
     record DeviceRequest(String deviceCode) {}
     @PostMapping("/auth/github/device")
-    ResponseEntity<?> device() {
+    ResponseEntity<?> device(@RequestBody(required=false) JsonNode input) {
+        if(input==null || !input.isObject() || !input.isEmpty())return error(HttpStatus.BAD_REQUEST,"invalid_request");
         try { return ResponseEntity.ok(github.start()); }
         catch (GithubDeviceFlow.Unavailable e) { return error(HttpStatus.SERVICE_UNAVAILABLE,"provider_unavailable"); }
     }
 
     @PostMapping("/auth/github/poll")
-    ResponseEntity<?> poll(@RequestBody(required=false) DeviceRequest request) {
+    ResponseEntity<?> pollRequest(@RequestBody(required=false) JsonNode input) {
+        if(!stringField(input,"deviceCode"))return error(HttpStatus.BAD_REQUEST,"invalid_request");
+        return poll(new DeviceRequest(input.get("deviceCode").asString()));
+    }
+    ResponseEntity<?> poll(DeviceRequest request) {
         if(request==null || request.deviceCode()==null || request.deviceCode().isBlank()) return error(HttpStatus.BAD_REQUEST,"invalid_request");
         try {
             var result=github.poll(request.deviceCode());
@@ -90,7 +96,12 @@ public class AuthController {
     }
 
     @PostMapping("/auth/dev-login")
-    ResponseEntity<?> devLogin(@RequestBody(required = false) LoginRequest request) {
+    ResponseEntity<?> devLoginRequest(@RequestBody(required = false) JsonNode input) {
+        if (!devLogin) return error(HttpStatus.NOT_FOUND, "not_found");
+        if(!stringField(input,"displayName"))return error(HttpStatus.BAD_REQUEST,"invalid_request");
+        return devLogin(new LoginRequest(input.get("displayName").asString()));
+    }
+    ResponseEntity<?> devLogin(LoginRequest request) {
         if (!devLogin) return error(HttpStatus.NOT_FOUND, "not_found");
         if (request == null || request.displayName() == null || request.displayName().isBlank() || request.displayName().length() > 100)
             return error(HttpStatus.BAD_REQUEST, "invalid_request");
@@ -103,7 +114,11 @@ public class AuthController {
     }
 
     @PostMapping("/auth/refresh")
-    ResponseEntity<?> refresh(@RequestBody(required = false) TokenRequest request) {
+    ResponseEntity<?> refreshRequest(@RequestBody(required = false) JsonNode input) {
+        if(!stringField(input,"refreshToken"))return error(HttpStatus.BAD_REQUEST,"invalid_request");
+        return refresh(new TokenRequest(input.get("refreshToken").asString()));
+    }
+    ResponseEntity<?> refresh(TokenRequest request) {
         if (request == null || request.refreshToken() == null || request.refreshToken().isBlank()) return error(HttpStatus.BAD_REQUEST, "invalid_request");
         var result = sessions.rotate(request.refreshToken());
         if (result.status() != RefreshSessions.Status.SUCCESS) return error(HttpStatus.UNAUTHORIZED, "unauthenticated");
@@ -111,7 +126,12 @@ public class AuthController {
     }
 
     @PostMapping("/auth/logout")
-    ResponseEntity<?> logout(@RequestHeader(value = "Authorization", required = false) String authorization, @RequestBody(required = false) TokenRequest request) {
+    ResponseEntity<?> logoutRequest(@RequestHeader(value = "Authorization", required = false) String authorization, @RequestBody(required = false) JsonNode input) {
+        if(authenticate(authorization)==null)return error(HttpStatus.UNAUTHORIZED,"unauthenticated");
+        if(!stringField(input,"refreshToken"))return error(HttpStatus.BAD_REQUEST,"invalid_request");
+        return logout(authorization,new TokenRequest(input.get("refreshToken").asString()));
+    }
+    ResponseEntity<?> logout(String authorization, TokenRequest request) {
         String userId = authenticate(authorization);
         if (userId == null) return error(HttpStatus.UNAUTHORIZED, "unauthenticated");
         if (request == null || request.refreshToken() == null || request.refreshToken().isBlank()) return error(HttpStatus.BAD_REQUEST, "invalid_request");
@@ -136,6 +156,9 @@ public class AuthController {
     private String authenticate(String authorization) {
         if (authorization == null || !authorization.startsWith("Bearer ") || authorization.length() <= 7) return null;
         try { return tokens.authenticate(authorization.substring(7)); } catch (JwtException ex) { return null; }
+    }
+    private static boolean stringField(JsonNode input,String field) {
+        return input!=null && input.isObject() && input.size()==1 && input.has(field) && input.get(field).isString();
     }
     private static ResponseEntity<?> error(HttpStatus status, String code) {
         return ResponseEntity.status(status).body(Map.of("error", Map.of("code", code, "message", code)));

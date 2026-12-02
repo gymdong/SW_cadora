@@ -79,7 +79,7 @@ public class TeamController {
     private static String id() { return CUID.randomCUID1().toString(); }
     private static String string(JsonNode n, String key) { if (n==null || !n.isObject() || !n.has(key) || !n.get(key).isString()) throw bad(); return n.get(key).asString(); }
     private static void fields(JsonNode n, Set<String> required, Set<String> allowed) { if(n==null || !n.isObject() || !n.propertyNames().containsAll(required) || !allowed.containsAll(n.propertyNames())) throw bad(); }
-    private static String name(JsonNode n) { String s=string(n,"name").strip(); if (s.isEmpty() || s.codePointCount(0,s.length())>100) throw bad(); return s; }
+    private static String name(JsonNode n) { String s=string(n,"name").replaceAll("^[\\p{Z}\\s\\uFEFF]+|[\\p{Z}\\s\\uFEFF]+$", ""); if (s.isEmpty() || s.codePointCount(0,s.length())>100) throw bad(); return s; }
     private static String time(LocalDateTime t) { return t.toInstant(ZoneOffset.UTC).toString(); }
     private Workspace workspace(String id, boolean lock) {
         var rows=db.query("SELECT id,name,type,config_version,discord_url FROM workspaces WHERE id=?"+(lock?" FOR UPDATE":""),(r,n)->new Workspace(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),r.getString(5)),id);
@@ -117,7 +117,7 @@ public class TeamController {
         String name=input.has("name")?name(input):null;
         if(input.has("discordUrl") && !(input.get("discordUrl").isNull() || input.get("discordUrl").isString())) throw bad();
         String url=input.has("discordUrl")&&!input.get("discordUrl").isNull()?input.get("discordUrl").asString():null;
-        if(url!=null && (url.length()>2048 || !url.matches("https://[^\\s/@]+(?:/[^\\s]*)?"))) throw bad();
+        if(url!=null && !ConfigValidator.safeUrl(input.get("discordUrl"))) throw bad();
         return tx.execute(s->{workspace(ws,true); leader(ws,user); if(name!=null) db.update("UPDATE workspaces SET name=? WHERE id=?",name,ws); if(input.has("discordUrl")) db.update("UPDATE workspaces SET discord_url=? WHERE id=?",url,ws); return workspace(ws,false);});
     }
     @DeleteMapping("/workspaces/{ws}")
@@ -178,6 +178,11 @@ public class TeamController {
     Snapshot getConfig(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@PathVariable int version) {String user=user(auth);String role=role(ws,user);if(version<1)throw bad();return snapshot(ws,version,role);}
     record History(int version,String authorId,String createdAt,String summary) {}
     @GetMapping("/workspaces/{ws}/config/history")
+    List<History> historyRequest(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@RequestParam(required=false) String limit) {
+        if(limit==null)limit="20";
+        if(!limit.matches("[0-9]+"))throw bad();
+        try {return history(auth,ws,new java.math.BigInteger(limit).intValueExact());} catch(NumberFormatException | ArithmeticException e){throw bad();}
+    }
     List<History> history(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@RequestParam(defaultValue="20") int limit) {
         String user=user(auth); if(role(ws,user).equals("VIEWER")) throw forbidden(); if(limit<1||limit>100)throw bad();
         return db.query("SELECT version,author_id,created_at,summary FROM config_versions WHERE workspace_id=? ORDER BY version DESC LIMIT ?",(r,n)->new History(r.getInt(1),r.getString(2),time(r.getObject(3,LocalDateTime.class)),r.getString(4)),ws,limit);
