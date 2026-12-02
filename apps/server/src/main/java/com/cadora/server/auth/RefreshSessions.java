@@ -17,6 +17,7 @@ public final class RefreshSessions {
     public enum Status { SUCCESS, INVALID, EXPIRED, REUSED }
     public record Issued(String userId, String token, Instant expiresAt) {}
     public record Rotation(Status status, Issued issued) {}
+    public enum Logout { SUCCESS, INVALID, FORBIDDEN }
     private record Stored(String userId, String familyId, Instant expiresAt, boolean revoked) {}
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
@@ -61,6 +62,22 @@ public final class RefreshSessions {
             // 같은 로그인 계열의 유효 기간을 늘리지 않는다.
             Issued issued = insert(row.userId(), row.familyId(), row.expiresAt(), now);
             return new Rotation(Status.SUCCESS, issued);
+        });
+    }
+
+    public Logout logout(String token, String userId) {
+        if (token == null || token.isBlank()) return Logout.INVALID;
+        String hash = TokenService.hashRefreshToken(token);
+        return transactions.execute(status -> {
+            List<String> owners = jdbc.query("SELECT user_id FROM refresh_sessions WHERE token_hash=?", (row, n) -> row.getString(1), hash);
+            if (owners.isEmpty()) return Logout.INVALID;
+            jdbc.queryForObject("SELECT id FROM users WHERE id=? FOR UPDATE", String.class, owners.getFirst());
+            List<Stored> rows = jdbc.query("SELECT user_id,family_id,expires_at,revoked_at FROM refresh_sessions WHERE token_hash=? FOR UPDATE", RefreshSessions::stored, hash);
+            if (rows.isEmpty() || rows.getFirst().revoked() || !rows.getFirst().expiresAt().isAfter(clock.instant())) return Logout.INVALID;
+            Stored row = rows.getFirst();
+            if (!row.userId().equals(userId)) return Logout.FORBIDDEN;
+            jdbc.update("UPDATE refresh_sessions SET revoked_at=COALESCE(revoked_at, ?) WHERE family_id=?", utc(clock.instant()), row.familyId());
+            return Logout.SUCCESS;
         });
     }
 
