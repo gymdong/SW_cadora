@@ -15,13 +15,23 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"cadora.sync.experimental-socket=true","cadora.auth.signing-key=test-only-signing-key-at-least-32-bytes"})
 @EnabledIfEnvironmentVariable(named="CADORA_MYSQL_TEST",matches="true")
+@Import(ExperimentalSocketIntegrationTest.FixtureProvider.class)
 class ExperimentalSocketIntegrationTest {
+    @TestConfiguration
+    static class FixtureProvider {
+        @Bean SnapshotStateProvider testSnapshotProvider() {
+            return (workspace,recipient) -> new JsonMapper().readTree("{\"config\":null,\"members\":[],\"activeRuns\":[],\"alerts\":[]}");
+        }
+    }
     @LocalServerPort int port;
     @Autowired JdbcTemplate db;
     @Autowired PlatformTransactionManager manager;
@@ -196,6 +206,32 @@ class ExperimentalSocketIntegrationTest {
         assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isEqualTo("snapshot.subscribed");
         boundary.commit(ws,() -> { db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws); db.update("UPDATE memberships SET role='VIEWER' WHERE workspace_id=? AND user_id=?",ws,user); db.update("UPDATE workspaces SET state_revision=state_revision+1 WHERE id=?",ws); long revision=db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws); return new TeamCommitBoundary.Result<>(true,new TeamCommitBoundary.Change(revision,null,"{}")); });
         assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("code").asString()).isEqualTo("forbidden");
+        socket.sendClose(1000,"done").join();
+    }
+    @Test void httpSnapshotAndApplyDeliverOnlyPostReadChangesBeforeReady() throws Exception {
+        db.update("UPDATE workspaces SET deleted_event_seq=5,last_event_seq=5 WHERE id=?",ws);
+        var listener=new Listener(); String access=token(Clock.systemUTC()); var socket=connect(access,listener);
+        socket.sendText("{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"1\"}]}",true).join();
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("subscriptions").get(0).get("status").asString()).isEqualTo("recovery_required");
+        socket.sendText("{\"t\":\"snapshot.subscribe\",\"rid\":\"s1\",\"workspaceId\":\""+ws+"\"}",true).join();
+        String recovery=json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("snapshotToken").asString();
+        var store=new EventStore(db,new TransactionTemplate(manager),Clock.systemUTC(),boundary);
+        var event=(tools.jackson.databind.node.ObjectNode)json.readTree("{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+user+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\"agent_activity\",\"agentRunId\":\"11111111-1111-4111-8111-111111111111\",\"activity\":\"turn_end\"}");
+        store.publish(user,event);
+        var request=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/workspaces/"+ws+"/sync/snapshot")).header("Authorization","Bearer "+access).header("X-Cadora-Snapshot-Token",recovery).GET().build();
+        var response=http.send(request,HttpResponse.BodyHandlers.ofString()); assertThat(response.statusCode()).isEqualTo(200);
+        var snapshot=json.readTree(response.body()); assertThat(snapshot.get("snapshotSeq").asString()).isEqualTo("6"); assertThat(snapshot.get("stateRevision").asString()).isEqualTo("1");
+        assertThat(http.send(request,HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(409);
+        event.put("id",UUID.randomUUID().toString()); store.publish(user,event);
+        boundary.commit(ws,() -> { db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws); db.update("UPDATE workspaces SET state_revision=state_revision+1 WHERE id=?",ws); long rev=db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws); return new TeamCommitBoundary.Result<>(true,new TeamCommitBoundary.Change(rev,null,"{\"t\":\"state.changed\",\"workspaceId\":\""+ws+"\",\"stateRevision\":\""+rev+"\",\"resources\":[\"config\"]}")); });
+        socket.sendText("{\"t\":\"snapshot.apply\",\"rid\":\"bad\",\"workspaceId\":\""+ws+"\",\"snapshotToken\":\""+recovery+"\",\"snapshotSeq\":\"7\",\"stateRevision\":\"1\"}",true).join();
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("code").asString()).isEqualTo("snapshot_invalid");
+        socket.sendText("{\"t\":\"snapshot.apply\",\"rid\":\"s2\",\"workspaceId\":\""+ws+"\",\"snapshotToken\":\""+recovery+"\",\"snapshotSeq\":\"6\",\"stateRevision\":\"1\"}",true).join();
+        var after=json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)); assertThat(after.get("t").asString()).isEqualTo("event"); assertThat(after.get("seq").asString()).isEqualTo("7");
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isEqualTo("state.changed");
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isEqualTo("snapshot.ready");
+        event.put("id",UUID.randomUUID().toString()); store.publish(user,event);
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("seq").asString()).isEqualTo("8");
         socket.sendClose(1000,"done").join();
     }
     @Test void expiredTokenClosesIdleConnectionAndInvalidTokenCannotHandshake() throws Exception {

@@ -2,6 +2,9 @@ package com.cadora.server.sync;
 
 import com.cadora.server.auth.TokenService;
 import com.cadora.server.protocol.ClientWsValidator;
+import com.cadora.server.protocol.SnapshotValidator;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.transaction.TransactionDefinition;
 import com.cadora.server.events.EventStore;
 import com.cadora.server.rules.PrivacyCheck;
 import java.util.*;
@@ -42,17 +45,61 @@ public class ExperimentalSocket implements WebSocketConfigurer {
     private final ActivitySubscriptions subscriptions;
     private final TeamCommitBoundary boundary;
     private final EventStore events;
+    private final TransactionTemplate snapshotTx;
+    private final ObjectProvider<SnapshotStateProvider> snapshotProvider;
     private final Map<String,Connection> connections=new ConcurrentHashMap<>();
     private final JsonMapper json=new JsonMapper();
     private final ScheduledExecutorService timers=Executors.newSingleThreadScheduledExecutor(r -> { Thread t=new Thread(r,"sync-token-expiry"); t.setDaemon(true); return t; });
     private final Map<String,ScheduledFuture<?>> expiration=new ConcurrentHashMap<>();
-    public ExperimentalSocket(JdbcTemplate db,@Value("${cadora.auth.signing-key}") String key, ActivitySubscriptions subscriptions, TeamCommitBoundary boundary, PlatformTransactionManager manager) {
-        this.db=db; this.subscriptions=subscriptions; this.boundary=boundary; this.events=new EventStore(db,new TransactionTemplate(manager),Clock.systemUTC(),boundary); this.tokens=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC());
+    public ExperimentalSocket(JdbcTemplate db,@Value("${cadora.auth.signing-key}") String key, ActivitySubscriptions subscriptions, TeamCommitBoundary boundary, PlatformTransactionManager manager, ObjectProvider<SnapshotStateProvider> snapshotProvider) {
+        this.db=db; this.subscriptions=subscriptions; this.boundary=boundary; this.snapshotProvider=snapshotProvider; this.snapshotTx=new TransactionTemplate(manager); this.snapshotTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW); this.events=new EventStore(db,new TransactionTemplate(manager),Clock.systemUTC(),boundary); this.tokens=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC());
     }
     @Override public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(new Handler(),"/v1/ws").addInterceptors(new Auth());
     }
     @PreDestroy public void shutdown() { timers.shutdownNow(); }
+    static class SnapshotFailure extends RuntimeException {
+        final int status; final String code;
+        SnapshotFailure(int status,String code) { super(code); this.status=status; this.code=code; }
+    }
+    public JsonNode readSnapshot(String workspace,String authorization,String token) {
+        if(authorization==null || !authorization.startsWith("Bearer ")) throw new SnapshotFailure(401,"unauthenticated");
+        final String access=authorization.substring(7), principal;
+        try { principal=tokens.authenticate(access); } catch(JwtException | IllegalArgumentException e) { throw new SnapshotFailure(401,"unauthenticated"); }
+        Recovery match=null;
+        if(token!=null) for(Connection c:connections.values()) {
+            Recovery candidate=c.recoveries.get(workspace);
+            if(candidate!=null && java.security.MessageDigest.isEqual(candidate.buffer.token().getBytes(StandardCharsets.US_ASCII),token.getBytes(StandardCharsets.US_ASCII))) { match=candidate; break; }
+        }
+        if(match==null || !match.connection.principal.equals(principal) || !match.connection.socket.isOpen()) throw new SnapshotFailure(409,"snapshot_invalid");
+        if(!subscriptions.allowed(workspace,access)) throw new SnapshotFailure(403,"forbidden");
+        SnapshotStateProvider provider=snapshotProvider.getIfAvailable();
+        if(provider==null) throw new SnapshotFailure(503,"service_unavailable");
+        Recovery recovery=match;
+        if(!recovery.buffer.beginRead(recovery.connection.socket.getId(),principal,workspace,token)) throw new SnapshotFailure(409,"snapshot_invalid");
+        try {
+            var output=new java.util.concurrent.atomic.AtomicReference<JsonNode>();
+            boolean allowed=boundary.runAuthorized(workspace,() -> subscriptions.allowed(workspace,access),() -> {
+                JsonNode snapshot=snapshotTx.execute(status -> {
+                    var rows=db.query("SELECT last_event_seq,state_revision FROM workspaces WHERE id=? FOR UPDATE",(r,n) -> new long[]{r.getLong(1),r.getLong(2)},workspace);
+                    if(rows.isEmpty() || !subscriptions.allowed(workspace,access)) throw new SnapshotFailure(403,"forbidden");
+                    long[] marker=rows.getFirst(); JsonNode state=provider.read(workspace,principal);
+                    if(state==null || !state.isObject()) throw new SnapshotFailure(503,"service_unavailable");
+                    ObjectNode result=json.createObjectNode(); result.put("workspaceId",workspace); result.put("snapshotSeq",Long.toString(marker[0])); result.put("stateRevision",Long.toString(marker[1]));
+                    for(String field:List.of("config","members","activeRuns","alerts")) { if(!state.has(field)) throw new SnapshotFailure(503,"service_unavailable"); result.set(field,state.get(field)); }
+                    result.put("generatedAt",Instant.now().toString());
+                    if(!SnapshotValidator.valid(result)) throw new SnapshotFailure(503,"service_unavailable");
+                    for(JsonNode run:result.get("activeRuns")) if(!workspace.equals(run.get("workspaceId").asString())) throw new SnapshotFailure(503,"service_unavailable");
+                    for(JsonNode alert:result.get("alerts")) if(!workspace.equals(alert.get("workspaceId").asString()) || !principal.equals(alert.get("recipientId").asString())) throw new SnapshotFailure(503,"service_unavailable");
+                    return result;
+                });
+                if(!recovery.buffer.finishRead(Long.parseLong(snapshot.get("snapshotSeq").asString()),Long.parseLong(snapshot.get("stateRevision").asString()))) throw new SnapshotFailure(409,"snapshot_invalid");
+                output.set(snapshot);
+            });
+            if(!allowed) throw new SnapshotFailure(403,"forbidden");
+            return output.get();
+        } catch(RuntimeException e) { recovery.close(); throw e; }
+    }
     private class Auth implements HandshakeInterceptor {
         @Override public boolean beforeHandshake(ServerHttpRequest request,ServerHttpResponse response,WebSocketHandler handler,Map<String,Object> attributes) {
             String header=request.getHeaders().getFirst("Authorization");
@@ -102,6 +149,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
         void receive(TeamCommitBoundary.Change change) {
             var result=buffer.append(new SnapshotBuffer.Change(change.revision(),change.eventSeq(),change.message()));
             if(result==SnapshotBuffer.Append.OVERFLOW) { connection.enqueue(() -> { error(connection,"resync_required",rid,workspace); close(); }); }
+            else if(result==SnapshotBuffer.Append.LIVE) connection.enqueue(() -> { if(!connection.sendAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),change::message)) close(); });
         }
         void close() { AutoCloseable handle; ScheduledFuture<?> timer; synchronized(this) { if(closed) return; closed=true; buffer.invalidate(); handle=registration; registration=null; timer=expiry; expiry=null; }
             if(timer!=null) timer.cancel(false); if(handle!=null) try { handle.close(); } catch(Exception ignored) {} connection.recoveries.remove(workspace,this); }
@@ -224,7 +272,29 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                     ObjectNode reply=json.createObjectNode(); reply.put("t","snapshot.subscribed"); reply.put("rid",rid); reply.put("workspaceId",ws); reply.put("snapshotToken",recovery.buffer.token()); c.send(json.writeValueAsString(reply));
                 } catch(SecurityException e) { recovery.close(); error(c,"forbidden",rid,ws); }
             } else if(type.equals("snapshot.apply")) {
-                error(c,"snapshot_invalid",rid,request.get("workspaceId").asString());
+                String ws=request.get("workspaceId").asString(); Recovery recovery=c.recoveries.get(ws);
+                if(recovery==null) { error(c,"snapshot_invalid",rid,ws); return; }
+                try {
+                    long seq=Long.parseLong(request.get("snapshotSeq").asString()), revision=Long.parseLong(request.get("stateRevision").asString());
+                    var applied=new java.util.concurrent.atomic.AtomicBoolean();
+                    boolean allowed=boundary.runAuthorized(ws,() -> subscriptions.allowed(ws,c.token),() -> applied.set(recovery.buffer.apply(c.socket.getId(),c.principal,ws,request.get("snapshotToken").asString(),seq,revision)));
+                    if(!allowed) { recovery.close(); error(c,"forbidden",rid,ws); return; }
+                    if(!applied.get()) { error(c,"snapshot_invalid",rid,ws); return; }
+                    synchronized(recovery) { if(recovery.expiry!=null) recovery.expiry.cancel(false); }
+                    c.enqueue(() -> {
+                        try {
+                            while(true) {
+                                var next=recovery.buffer.next();
+                                if(next.ready()) {
+                                    ObjectNode ready=json.createObjectNode(); ready.put("t","snapshot.ready"); ready.put("rid",rid); ready.put("workspaceId",ws); ready.put("snapshotSeq",Long.toString(seq)); ready.put("stateRevision",Long.toString(revision));
+                                    if(!c.sendAuthorized(ws,() -> subscriptions.allowed(ws,c.token),() -> json.writeValueAsString(ready))) recovery.close();
+                                    return;
+                                }
+                                if(!c.sendAuthorized(ws,() -> subscriptions.allowed(ws,c.token),next.change()::message)) { recovery.close(); return; }
+                            }
+                        } catch(IllegalStateException e) { recovery.close(); }
+                    });
+                } catch(NumberFormatException e) { error(c,"snapshot_invalid",rid,ws); }
             } else if(type.equals("ping")) {
                 ObjectNode reply=json.createObjectNode(); reply.put("t","pong"); reply.put("rid",rid); c.send(json.writeValueAsString(reply));
             } else if(type.equals("event.publish")) {
