@@ -1,7 +1,5 @@
 package com.cadora.server.protocol;
 
-import java.time.OffsetDateTime;
-import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -26,10 +24,7 @@ public final class TeamEventValidator {
         actual.addAll(node.propertyNames());
         return keys.equals(actual);
     }
-    private static boolean date(JsonNode node) {
-        if (!string(node)) return false;
-        try { OffsetDateTime.parse(node.asString()); return true; } catch (DateTimeParseException ex) { return false; }
-    }
+    private static boolean date(JsonNode node) { return IsoDateTime.valid(node); }
     private static boolean path(JsonNode node) {
         if (!identifier(node)) return false;
         String p = node.asString();

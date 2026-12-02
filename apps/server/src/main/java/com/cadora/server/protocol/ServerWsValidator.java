@@ -1,7 +1,5 @@
 package com.cadora.server.protocol;
 
-import java.time.OffsetDateTime;
-import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -15,7 +13,7 @@ public final class ServerWsValidator {
     private static boolean id(JsonNode n) { return n != null && n.isString() && !n.asString().isEmpty(); }
     private static boolean value(JsonNode n, String... allowed) { return id(n) && Set.of(allowed).contains(n.asString()); }
     private static boolean unsigned(JsonNode n) { return id(n) && n.asString().matches("0|[1-9][0-9]*"); }
-    private static boolean date(JsonNode n) { try { if (!id(n)) return false; OffsetDateTime.parse(n.asString()); return true; } catch (DateTimeParseException ex) { return false; } }
+    private static boolean date(JsonNode n) { return IsoDateTime.valid(n); }
     private static boolean number(JsonNode n) { return n != null && n.isNumber() && Double.isFinite(n.asDouble()) && n.asDouble() >= 0 && n.asDouble() <= 9007199254740991D && Math.rint(n.asDouble()) == n.asDouble(); }
     private static boolean uuid(JsonNode n) { return id(n) && UUID4.matcher(n.asString()).matches(); }
     private static boolean optionalIds(JsonNode n, String... keys) { for (String key : keys) if (n.has(key) && !id(n.get(key))) return false; return true; }

@@ -1,7 +1,5 @@
 package com.cadora.server.protocol;
 
-import java.time.OffsetDateTime;
-import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -15,7 +13,7 @@ public final class SnapshotValidator {
     private static boolean string(JsonNode n) { return n != null && n.isString(); }
     private static boolean id(JsonNode n) { return string(n) && !n.asString().isEmpty(); }
     private static boolean oneOf(JsonNode n, String... values) { return string(n) && Set.of(values).contains(n.asString()); }
-    private static boolean date(JsonNode n) { try { if (!string(n)) return false; OffsetDateTime.parse(n.asString()); return true; } catch (DateTimeParseException ex) { return false; } }
+    private static boolean date(JsonNode n) { return IsoDateTime.valid(n); }
     private static boolean positive(JsonNode n) { return n != null && n.isNumber() && Double.isFinite(n.asDouble()) && n.asDouble() >= 1 && n.asDouble() <= 9007199254740991D && Math.rint(n.asDouble()) == n.asDouble(); }
     private static boolean run(JsonNode n) {
         return fields(n, "id", "workspaceId", "userId", "tool", "taskTitle", "branch", "runStatus", "agentStatus", "observe", "lastActivityAt") && id(n.get("id")) && UUID4.matcher(n.get("id").asString()).matches() && id(n.get("workspaceId")) && id(n.get("userId")) && oneOf(n.get("tool"), "claude-code", "codex", "other") && (n.get("taskTitle").isNull() || string(n.get("taskTitle"))) && string(n.get("branch")) && oneOf(n.get("runStatus"), "running", "stopped", "exited", "error") && oneOf(n.get("agentStatus"), "working", "waiting", "idle", "done", "unknown") && oneOf(n.get("observe"), "hooks", "herdr", "process") && (n.get("lastActivityAt").isNull() || date(n.get("lastActivityAt")));
