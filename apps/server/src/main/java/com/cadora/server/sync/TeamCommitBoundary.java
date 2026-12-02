@@ -1,0 +1,83 @@
+package com.cadora.server.sync;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * Single-process ordering primitive, not a transport or authorization layer.
+ * Every writer and subscription registration for a team must use the same instance.
+ * Transaction work must also lock the workspace row before reading or mutating team state.
+ * Observers must only enqueue nonblocking work and must not reenter this boundary.
+ */
+public final class TeamCommitBoundary {
+    public record Change(long revision, Long eventSeq, String message) {
+        public Change {
+            if (revision < 1 || (eventSeq != null && eventSeq < 1)) throw new IllegalArgumentException("invalid sequence");
+            Objects.requireNonNull(message);
+        }
+    }
+    public record Result<T>(T value, Change change) {}
+    public interface Observer {
+        void committed(Change change);
+        /** Implementations must close/invalidate the subscription when delivery fails. */
+        void failed();
+    }
+    private static final int STRIPES = 256;
+    private final ReentrantLock[] locks = new ReentrantLock[STRIPES];
+    private final List<Map<String, Set<Observer>>> subscribers = new ArrayList<>(STRIPES);
+    private final TransactionTemplate tx;
+
+    public TeamCommitBoundary(PlatformTransactionManager manager) {
+        tx = new TransactionTemplate(manager);
+        tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        for (int i = 0; i < STRIPES; i++) { locks[i] = new ReentrantLock(); subscribers.add(new HashMap<>()); }
+    }
+    private int stripe(String workspace) { return (workspace.hashCode() & 0x7fffffff) % STRIPES; }
+
+    /** The transaction commits before notification, while the same team remains serialized. */
+    public <T> T commit(String workspace, Supplier<Result<T>> work) {
+        Objects.requireNonNull(workspace); Objects.requireNonNull(work);
+        int index = stripe(workspace); ReentrantLock lock = locks[index]; lock.lock();
+        try {
+            Result<T> result = tx.execute(status -> Objects.requireNonNull(work.get()));
+            if (result.change() != null) {
+                Set<Observer> active = subscribers.get(index).get(workspace);
+                if (active != null) {
+                    for (Observer observer : List.copyOf(active)) {
+                        try { observer.committed(result.change()); }
+                        catch (RuntimeException failure) {
+                            active.remove(observer);
+                            try { observer.failed(); } catch (RuntimeException ignored) { /* already invalidated */ }
+                        }
+                    }
+                    if (active.isEmpty()) subscribers.get(index).remove(workspace);
+                }
+            }
+            return result.value();
+        } finally { lock.unlock(); }
+    }
+    /** Register before releasing the same boundary used by commits. Close on disconnect. */
+    public AutoCloseable subscribe(String workspace, Observer observer) {
+        Objects.requireNonNull(workspace); Objects.requireNonNull(observer);
+        int index = stripe(workspace); ReentrantLock lock = locks[index]; lock.lock();
+        try { subscribers.get(index).computeIfAbsent(workspace, ignored -> new LinkedHashSet<>()).add(observer); }
+        finally { lock.unlock(); }
+        return () -> {
+            lock.lock();
+            try {
+                Set<Observer> active = subscribers.get(index).get(workspace);
+                if (active != null) { active.remove(observer); if (active.isEmpty()) subscribers.get(index).remove(workspace); }
+            } finally { lock.unlock(); }
+        };
+    }
+}
