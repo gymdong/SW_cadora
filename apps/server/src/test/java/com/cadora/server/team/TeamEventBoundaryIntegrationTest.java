@@ -87,4 +87,42 @@ class TeamEventBoundaryIntegrationTest {
         } finally { db.update("DELETE FROM memberships WHERE workspace_id=? AND user_id=?",ws,member); db.update("DELETE FROM users WHERE id=?",member); }
     }
 
+    @Test void inviteAndSyncAreIdempotentAndRevocationInvalidatesSubscriber() throws Exception {
+        String joining=UUID.randomUUID().toString();
+        db.update("INSERT INTO users(id,display_name,created_at) VALUES(?,?,UTC_TIMESTAMP(6))",joining,"test");
+        String memberAuth="Bearer " + new TokenService(KEY.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(joining);
+        var invitation=(TeamController.Invitation)teams.invite(authorization,ws,json.readTree("{\"role\":\"MEMBER\",\"expiresInHours\":1}")).getBody();
+        List<TeamCommitBoundary.Change> notices=new ArrayList<>();
+        TeamCommitBoundary.Observer observer=new TeamCommitBoundary.Observer() {
+            public void committed(TeamCommitBoundary.Change c) { notices.add(c); }
+            public void failed() { notices.add(null); }
+        };
+        try {
+            assertThatThrownBy(() -> boundary.subscribeAuthorized(ws,observer,() -> roleAllowed(joining))).isInstanceOf(SecurityException.class);
+            teams.accept(memberAuth,invitation.code(),json.readTree("{}"));
+            assertThat(db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws)).isEqualTo(1L);
+            teams.accept(memberAuth,invitation.code(),json.readTree("{}"));
+            assertThat(db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws)).isEqualTo(1L);
+            try (var sub=boundary.subscribeAuthorized(ws,observer,() -> roleAllowed(joining))) {
+                var sync=json.readTree("{\"appliedVersion\":0,\"onboarding\":{\"steps\":[],\"services\":[]}}");
+                teams.sync(memberAuth,ws,sync); teams.sync(memberAuth,ws,sync);
+                assertThat(notices).hasSize(1);
+                assertThat(notices.getFirst().revision()).isEqualTo(2L);
+                teams.changeRole(authorization,ws,joining,json.readTree("{\"role\":\"VIEWER\"}"));
+                assertThat(notices).hasSize(2); assertThat(notices.getLast()).isNull();
+                teams.privacyUpdate(authorization,ws,json.readTree("{\"shareTaskTitle\":true}"));
+                assertThat(notices).hasSize(2);
+            }
+        } finally {
+            db.update("DELETE FROM invites WHERE workspace_id=?",ws);
+            db.update("DELETE FROM memberships WHERE workspace_id=? AND user_id=?",ws,joining);
+            db.update("DELETE FROM users WHERE id=?",joining);
+        }
+    }
+    private boolean roleAllowed(String id) {
+        // The registration transaction holds this row lock until the observer is installed.
+        db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws);
+        return db.queryForObject("SELECT COUNT(*) FROM memberships WHERE workspace_id=? AND user_id=? AND role IN ('LEADER','MEMBER')",Integer.class,ws,id)>0;
+    }
+
 }

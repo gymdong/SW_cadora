@@ -205,8 +205,10 @@ public class TeamController {
         if(!version.isIntegralNumber() || !version.canConvertToInt() || version.asInt()<0 || input.get("onboarding").isNull()) throw bad();
         ObjectNode sample=json.createObjectNode();sample.put("userId",user);sample.put("displayName","");sample.put("role","MEMBER");sample.put("appliedVersion",version.asInt());sample.set("onboarding",input.get("onboarding"));sample.put("online",false);
         if(!DomainValidator.member(sample) || PrivacyCheck.check(input.get("onboarding")).stream().anyMatch(r->!r.ok()))throw bad();
-        tx.executeWithoutResult(s->{Workspace w=workspace(ws,true);role(ws,user);int v=version.asInt();if(v>w.configVersion || (v>0 && db.queryForObject("SELECT COUNT(*) FROM config_versions WHERE workspace_id=? AND version=?",Integer.class,ws,v)==0))throw bad();
-            db.update("UPDATE memberships SET applied_version=?,onboarding=? WHERE workspace_id=? AND user_id=?",v,json.writeValueAsString(input.get("onboarding")),ws,user);});
+        boundary.commit(ws,()->{Workspace w=workspace(ws,true);role(ws,user);int v=version.asInt();if(v>w.configVersion || (v>0 && db.queryForObject("SELECT COUNT(*) FROM config_versions WHERE workspace_id=? AND version=?",Integer.class,ws,v)==0))throw bad();
+            Member before=member(ws,user); boolean changed=before.appliedVersion()!=v || !Objects.equals(before.onboarding(),input.get("onboarding"));
+            if(changed) db.update("UPDATE memberships SET applied_version=?,onboarding=? WHERE workspace_id=? AND user_id=?",v,json.writeValueAsString(input.get("onboarding")),ws,user);
+            return memberChange(ws,Boolean.TRUE,changed);});
         return ResponseEntity.noContent().build();
     }
     @PostMapping("/workspaces/{ws}/invites")
@@ -236,11 +238,12 @@ public class TeamController {
     @PostMapping("/invites/{code}/accept")
     Accepted accept(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String code,@RequestBody JsonNode input) {
         String user=user(auth);fields(input,Set.of(),Set.of());StoredInvite lookup=findInvite(code,false);
-        return tx.execute(s->{Workspace w=workspace(lookup.workspace,true);StoredInvite invite=findInvite(code,true);
+        return boundary.commit(lookup.workspace,()->{Workspace w=workspace(lookup.workspace,true);StoredInvite invite=findInvite(code,true);
             if(invite.acceptedBy!=null && !invite.acceptedBy.equals(user))throw new Failure(HttpStatus.CONFLICT,"invite_already_used");
             if(invite.acceptedBy!=null && db.queryForObject("SELECT COUNT(*) FROM memberships WHERE workspace_id=? AND user_id=?",Integer.class,w.id,user)==0)throw new Failure(HttpStatus.GONE,"invite_expired");
             if(invite.acceptedBy==null)valid(invite);
-            if(invite.acceptedBy==null){db.update("INSERT INTO memberships(workspace_id,user_id,role,joined_at) VALUES(?,?,?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE user_id=user_id",w.id,user,invite.role);db.update("UPDATE invites SET accepted_by=?,accepted_at=UTC_TIMESTAMP(6) WHERE id=?",user,invite.id);}
-            String memberRole=role(w.id,user);return new Accepted(w,w.configVersion==0?null:snapshot(w.id,w.configVersion,memberRole));});
+            boolean added=false;
+            if(invite.acceptedBy==null){added=db.queryForObject("SELECT COUNT(*) FROM memberships WHERE workspace_id=? AND user_id=?",Integer.class,w.id,user)==0; db.update("INSERT INTO memberships(workspace_id,user_id,role,joined_at) VALUES(?,?,?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE user_id=user_id",w.id,user,invite.role);db.update("UPDATE invites SET accepted_by=?,accepted_at=UTC_TIMESTAMP(6) WHERE id=?",user,invite.id);}
+            String memberRole=role(w.id,user);return memberChange(w.id,new Accepted(w,w.configVersion==0?null:snapshot(w.id,w.configVersion,memberRole)),added);});
     }
 }

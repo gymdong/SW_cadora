@@ -68,6 +68,23 @@ public final class TeamCommitBoundary {
             return result.value();
         } finally { lock.unlock(); }
     }
+    /** The caller validates the token; authorization must lock the workspace on registration
+     * and check current membership on each delivery. A failed check invalidates the observer. */
+    public AutoCloseable subscribeAuthorized(String workspace, Observer observer, Supplier<Boolean> authorized) {
+        Objects.requireNonNull(workspace); Objects.requireNonNull(observer); Objects.requireNonNull(authorized);
+        int index = stripe(workspace); ReentrantLock lock = locks[index]; lock.lock();
+        try {
+            if (!Boolean.TRUE.equals(tx.execute(status -> authorized.get()))) throw new SecurityException("forbidden");
+            Observer guarded = new Observer() {
+                public void committed(Change change) {
+                    if (!Boolean.TRUE.equals(authorized.get())) throw new SecurityException("forbidden");
+                    observer.committed(change);
+                }
+                public void failed() { observer.failed(); }
+            };
+            return subscribe(workspace, guarded);
+        } finally { lock.unlock(); }
+    }
     /** Register before releasing the same boundary used by commits. Close on disconnect. */
     public AutoCloseable subscribe(String workspace, Observer observer) {
         Objects.requireNonNull(workspace); Objects.requireNonNull(observer);
