@@ -122,7 +122,7 @@ public class TeamController {
     }
     @DeleteMapping("/workspaces/{ws}")
     ResponseEntity<?> delete(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws) {
-        String user=user(auth); tx.executeWithoutResult(s->{workspace(ws,true);leader(ws,user);db.update("DELETE FROM workspaces WHERE id=?",ws);}); return ResponseEntity.noContent().build();
+        String user=user(auth); boundary.deleteTeam(ws,()->{workspace(ws,true);leader(ws,user);db.update("DELETE FROM workspaces WHERE id=?",ws);return Boolean.TRUE;}); return ResponseEntity.noContent().build();
     }
     private Member member(String ws,String user) {
         var rows=db.query("SELECT m.user_id,u.display_name,m.role,m.applied_version,m.onboarding FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=?",(r,n)->memberRow(r),ws,user);

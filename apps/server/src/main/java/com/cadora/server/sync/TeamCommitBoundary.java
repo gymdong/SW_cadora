@@ -68,6 +68,19 @@ public final class TeamCommitBoundary {
             return result.value();
         } finally { lock.unlock(); }
     }
+    /** Delete the team in one transaction, then invalidate all listeners before unlocking. */
+    public <T> T deleteTeam(String workspace, Supplier<T> work) {
+        Objects.requireNonNull(workspace); Objects.requireNonNull(work);
+        int index = stripe(workspace); ReentrantLock lock = locks[index]; lock.lock();
+        try {
+            T value = tx.execute(status -> Objects.requireNonNull(work.get()));
+            Set<Observer> removed = subscribers.get(index).remove(workspace);
+            if (removed != null) for (Observer observer : List.copyOf(removed)) {
+                try { observer.failed(); } catch (RuntimeException ignored) { /* already removed */ }
+            }
+            return value;
+        } finally { lock.unlock(); }
+    }
     /** The caller validates the token; authorization must lock the workspace on registration
      * and check current membership on each delivery. A failed check invalidates the observer. */
     public AutoCloseable subscribeAuthorized(String workspace, Observer observer, Supplier<Boolean> authorized) {

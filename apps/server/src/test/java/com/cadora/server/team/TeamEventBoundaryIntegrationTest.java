@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import com.cadora.server.auth.TokenService;
 import com.cadora.server.events.EventStore;
 import com.cadora.server.sync.TeamCommitBoundary;
+import com.cadora.server.sync.ActivitySubscriptions;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.*;
@@ -123,6 +124,26 @@ class TeamEventBoundaryIntegrationTest {
         // The registration transaction holds this row lock until the observer is installed.
         db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws);
         return db.queryForObject("SELECT COUNT(*) FROM memberships WHERE workspace_id=? AND user_id=? AND role IN ('LEADER','MEMBER')",Integer.class,ws,id)>0;
+    }
+
+    @Test void realTokenSubscriptionIsInvalidatedAfterTeamDeletion() throws Exception {
+        var subscriptions=new ActivitySubscriptions(boundary,db,KEY);
+        var notifications=new ArrayList<String>();
+        var observer=new TeamCommitBoundary.Observer() {
+            public void committed(TeamCommitBoundary.Change change) { notifications.add("change"); }
+            public void failed() { notifications.add("closed"); }
+        };
+        String access=authorization.substring(7);
+        assertThatThrownBy(() -> subscriptions.subscribe(ws,"invalid-token",observer)).isInstanceOf(SecurityException.class);
+        String outsider=new TokenService(KEY.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(UUID.randomUUID().toString());
+        assertThatThrownBy(() -> subscriptions.subscribe(ws,outsider,observer)).isInstanceOf(SecurityException.class);
+        try (var registered=subscriptions.subscribe(ws,access,observer)) {
+            teams.privacyUpdate(authorization,ws,json.readTree("{\"shareTaskTitle\":true}"));
+            assertThat(notifications).containsExactly("change");
+            teams.delete(authorization,ws);
+            assertThat(notifications).containsExactly("change","closed");
+            assertThatThrownBy(() -> subscriptions.subscribe(ws,access,observer)).isInstanceOf(SecurityException.class);
+        }
     }
 
 }
