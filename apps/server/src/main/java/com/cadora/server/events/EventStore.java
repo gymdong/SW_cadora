@@ -53,6 +53,7 @@ public final class EventStore {
         if (!input.get("userId").asString().equals(principal)) throw new Rejected("forbidden");
         ObjectNode event = (ObjectNode) input.deepCopy();
         event.put("id", event.get("id").asString().toLowerCase(Locale.ROOT));
+        if(event.has("agentRunId") && !event.get("agentRunId").isNull()) event.put("agentRunId",event.get("agentRunId").asString().toLowerCase(Locale.ROOT));
         String workspace = event.get("workspaceId").asString();
         // Hash the submitted normalized content, independently of current title-sharing settings.
         byte[] hash = digest(canonical(event));
@@ -77,6 +78,7 @@ public final class EventStore {
         if (!shareTitle && event.has("taskTitle")) event.putNull("taskTitle");
         db.update("INSERT INTO event_deduplication(event_id,workspace_id,user_id,seq,content_hash,received_at) VALUES(?,?,?,?,?,?)", id, workspace, principal, seq, hash, now);
         db.update("INSERT INTO team_events(workspace_id,seq,state_revision,event,received_at) VALUES(?,?,?,?,?)", workspace, seq, revision, JSON.writeValueAsString(event), now);
+        new RunProjection(db).apply(workspace,principal,seq,event);
         db.update("UPDATE workspaces SET last_event_seq=?,state_revision=? WHERE id=?", seq, revision, workspace);
         ObjectNode message = JSON.createObjectNode();
         message.put("t", "event"); message.put("seq", Long.toString(seq));
@@ -98,6 +100,9 @@ public final class EventStore {
         });
         if (result == null) throw new Rejected("cursor_expired");
         return result;
+    }
+    public List<JsonNode> runs(String principal,String workspace,boolean active) {
+        return tx.execute(status -> { lock(workspace); authorize(workspace,principal); return new RunProjection(db).list(workspace,active); });
     }
     /** Run periodically; deletion and its high-water mark share the workspace lock. */
     public void prune(String workspace) {

@@ -1,0 +1,62 @@
+package com.cadora.server.events;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import com.cadora.server.auth.TokenService;
+import com.cadora.server.sync.TeamCommitBoundary;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.util.UUID;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.NONE)
+@EnabledIfEnvironmentVariable(named="CADORA_MYSQL_TEST",matches="true")
+class RunProjectionIntegrationTest {
+    @Autowired JdbcTemplate db; @Autowired PlatformTransactionManager manager;
+    final String user=UUID.randomUUID().toString(), outsider=UUID.randomUUID().toString(), viewer=UUID.randomUUID().toString(), ws=UUID.randomUUID().toString(), run=UUID.randomUUID().toString();
+    final String key="test-only-signing-key-at-least-32-bytes"; final JsonMapper json=new JsonMapper();
+    EventStore store;
+    @BeforeEach void setup() {
+        for(String id:new String[]{user,outsider,viewer}) db.update("INSERT INTO users(id,display_name,created_at) VALUES(?,?,UTC_TIMESTAMP(6))",id,"test");
+        db.update("INSERT INTO workspaces(id,name,type,created_at) VALUES(?,?,?,UTC_TIMESTAMP(6))",ws,"test","CUSTOM");
+        db.update("INSERT INTO memberships(workspace_id,user_id,role,share_task_title,joined_at) VALUES(?,?,'MEMBER',false,UTC_TIMESTAMP(6))",ws,user);
+        db.update("INSERT INTO memberships(workspace_id,user_id,role,joined_at) VALUES(?,?,'MEMBER',UTC_TIMESTAMP(6))",ws,outsider);
+        db.update("INSERT INTO memberships(workspace_id,user_id,role,joined_at) VALUES(?,?,'VIEWER',UTC_TIMESTAMP(6))",ws,viewer);
+        store=new EventStore(db,new TransactionTemplate(manager),Clock.systemUTC(),new TeamCommitBoundary(manager));
+    }
+    @AfterEach void cleanup() { db.update("DELETE FROM workspaces WHERE id=?",ws); db.update("DELETE FROM users WHERE id IN (?,?,?)",user,outsider,viewer); }
+    JsonNode event(String owner,String type,String extra) { return json.readTree("{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+owner+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\""+type+"\",\"agentRunId\":\""+run+"\","+extra+"}"); }
+    @Test void lateStatusIsAttachedOnlyToOwnerAndDuplicateIsIdempotent() throws Exception {
+        var status=event(user,"agent_status","\"status\":\"working\",\"source\":\"hook\""); store.publish(user,status);
+        store.publish(outsider,event(outsider,"agent_status","\"status\":\"done\",\"source\":\"hook\""));
+        assertThat(store.runs(user,ws,false)).isEmpty();
+        var start=event(user,"agent_run","\"tool\":\"codex\",\"taskTitle\":\"private\",\"branch\":\"main\",\"status\":\"running\",\"observe\":\"process\"");
+        store.publish(user,start); var summary=store.runs(user,ws,true).getFirst();
+        assertThat(summary.get("agentStatus").asString()).isEqualTo("working"); assertThat(summary.get("taskTitle").isNull()).isTrue();
+        assertThat(store.publish(user,start).duplicate()).isTrue();
+        assertThatThrownBy(() -> store.publish(outsider,event(outsider,"agent_activity","\"activity\":\"turn_end\""))).hasMessage("forbidden");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM team_events WHERE workspace_id=?",Integer.class,ws)).isEqualTo(3);
+        assertThatThrownBy(() -> store.runs(viewer,ws,false)).hasMessage("forbidden");
+        var mvc=MockMvcBuilders.standaloneSetup(new EventController(db,manager,key)).build();
+        String token=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user);
+        mvc.perform(get("/v1/workspaces/"+ws+"/runs").header("Authorization","Bearer "+token).param("active","true")).andExpect(status().isOk()).andExpect(jsonPath("$[0].agentStatus").value("working"));
+    }
+    @Test void projectionFailureRollsBackEventDedupAndSequence() {
+        db.execute("ALTER TABLE agent_runs ADD CONSTRAINT run_test_failure CHECK (run_status <> 'error')");
+        try { assertThatThrownBy(() -> store.publish(user,event(user,"agent_run","\"tool\":\"codex\",\"taskTitle\":null,\"branch\":\"main\",\"status\":\"error\",\"observe\":\"process\""))).isInstanceOf(RuntimeException.class); }
+        finally { db.execute("ALTER TABLE agent_runs DROP CHECK run_test_failure"); }
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM team_events WHERE workspace_id=?",Integer.class,ws)).isZero();
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM event_deduplication WHERE workspace_id=?",Integer.class,ws)).isZero();
+        assertThat(db.queryForObject("SELECT last_event_seq FROM workspaces WHERE id=?",Long.class,ws)).isZero();
+    }
+}

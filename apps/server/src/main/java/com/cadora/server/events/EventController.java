@@ -69,6 +69,19 @@ public class EventController {
             };
         }
     }
+    @GetMapping("/{workspaceId}/runs")
+    ResponseEntity<?> runs(@PathVariable String workspaceId,
+            @RequestHeader(value="Authorization",required=false) String authorization,
+            @RequestParam(value="active",required=false) String active) {
+        if(authorization==null || !authorization.startsWith("Bearer ") || authorization.length()<=7) return error(HttpStatus.UNAUTHORIZED,"unauthenticated",null);
+        final String principal;
+        try { principal=tokens.authenticate(authorization.substring(7)); }
+        catch(JwtException e) { return error(HttpStatus.UNAUTHORIZED,"unauthenticated",null); }
+        if(jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE id=?",Integer.class,principal)==0) return error(HttpStatus.UNAUTHORIZED,"unauthenticated",null);
+        if(active!=null && !active.equals("true") && !active.equals("false")) return error(HttpStatus.BAD_REQUEST,"invalid_request",null);
+        try { return ResponseEntity.ok(store.runs(principal,workspaceId,"true".equals(active))); }
+        catch(EventStore.Rejected e) { return error(e.code.equals("not_found")?HttpStatus.NOT_FOUND:HttpStatus.FORBIDDEN,e.code,null); }
+    }
     private static ResponseEntity<?> error(HttpStatus status, String code, String workspaceId) {
         Map<String, ?> error = workspaceId == null ? Map.of("code", code, "message", code)
             : Map.of("code", code, "message", "일부 이벤트 이력이 만료되어 현재 상태를 다시 조회해야 합니다.", "details", Map.of("workspaceId", workspaceId));
