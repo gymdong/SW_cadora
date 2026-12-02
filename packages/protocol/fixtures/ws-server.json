@@ -1,0 +1,225 @@
+[
+  {
+    "name": "hello ok",
+    "valid": true,
+    "message": {
+      "t": "hello.ok",
+      "rid": "r1",
+      "serverTime": "2026-11-23T05:10:00Z",
+      "subscriptions": [
+        {
+          "workspaceId": "ws",
+          "status": "subscribed"
+        }
+      ]
+    }
+  },
+  {
+    "name": "hello invalid status",
+    "valid": false,
+    "message": {
+      "t": "hello.ok",
+      "rid": "r1",
+      "serverTime": "2026-11-23T05:10:00Z",
+      "subscriptions": [
+        {
+          "workspaceId": "ws",
+          "status": "unknown"
+        }
+      ]
+    }
+  },
+  {
+    "name": "snapshot subscribed",
+    "valid": true,
+    "message": {
+      "t": "snapshot.subscribed",
+      "rid": "s1",
+      "workspaceId": "ws",
+      "snapshotToken": "opaque"
+    }
+  },
+  {
+    "name": "snapshot ready",
+    "valid": true,
+    "message": {
+      "t": "snapshot.ready",
+      "rid": "s2",
+      "workspaceId": "ws",
+      "snapshotSeq": "12",
+      "stateRevision": "45"
+    }
+  },
+  {
+    "name": "snapshot ready bad seq",
+    "valid": false,
+    "message": {
+      "t": "snapshot.ready",
+      "rid": "s2",
+      "workspaceId": "ws",
+      "snapshotSeq": "01",
+      "stateRevision": "45"
+    }
+  },
+  {
+    "name": "state changed",
+    "valid": true,
+    "message": {
+      "t": "state.changed",
+      "workspaceId": "ws",
+      "stateRevision": "45",
+      "resources": [
+        "config",
+        "alerts"
+      ]
+    }
+  },
+  {
+    "name": "state unknown resource",
+    "valid": false,
+    "message": {
+      "t": "state.changed",
+      "workspaceId": "ws",
+      "stateRevision": "45",
+      "resources": [
+        "secret"
+      ]
+    }
+  },
+  {
+    "name": "member change",
+    "valid": true,
+    "message": {
+      "t": "member.updated",
+      "workspaceId": "ws",
+      "userId": "u"
+    }
+  },
+  {
+    "name": "viewer config notice",
+    "valid": true,
+    "message": {
+      "t": "config.updated",
+      "workspaceId": "ws",
+      "version": 1
+    }
+  },
+  {
+    "name": "member config notice",
+    "valid": true,
+    "message": {
+      "t": "config.updated",
+      "workspaceId": "ws",
+      "version": 1,
+      "authorId": "u",
+      "summary": "변경"
+    }
+  },
+  {
+    "name": "config partial disclosure",
+    "valid": false,
+    "message": {
+      "t": "config.updated",
+      "workspaceId": "ws",
+      "version": 1,
+      "summary": "내용"
+    }
+  },
+  {
+    "name": "pong",
+    "valid": true,
+    "message": {
+      "t": "pong"
+    }
+  },
+  {
+    "name": "ack",
+    "valid": true,
+    "message": {
+      "t": "ack",
+      "rid": "r",
+      "eventId": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "seq": "1"
+    }
+  },
+  {
+    "name": "presence",
+    "valid": true,
+    "message": {
+      "t": "presence",
+      "workspaceId": "ws",
+      "userId": "u",
+      "state": "offline"
+    }
+  },
+  {
+    "name": "minimal caused alert",
+    "valid": true,
+    "message": {
+      "t": "alert.caused",
+      "alertId": "a",
+      "recipientId": "u",
+      "type": "db"
+    }
+  },
+  {
+    "name": "error",
+    "valid": true,
+    "message": {
+      "t": "error",
+      "rid": "r",
+      "code": "forbidden",
+      "message": "denied"
+    }
+  },
+  {
+    "name": "alert without evidence",
+    "valid": false,
+    "message": {
+      "t": "alert",
+      "alert": {
+        "id": "a",
+        "workspaceId": "ws",
+        "recipientId": "u",
+        "key": "k",
+        "type": "db",
+        "severity": "high",
+        "title": "경고",
+        "fromUserId": "u2",
+        "rule": "rule",
+        "evidence": [],
+        "actions": [
+          "dismiss"
+        ],
+        "status": "new",
+        "createdAt": "2026-11-23T05:10:00Z"
+      }
+    }
+  },
+  {
+    "name": "alert with evidence",
+    "valid": true,
+    "message": {
+      "t": "alert",
+      "alert": {
+        "id": "a",
+        "workspaceId": "ws",
+        "recipientId": "u",
+        "key": "k",
+        "type": "db",
+        "severity": "high",
+        "title": "경고",
+        "fromUserId": "u2",
+        "rule": "rule",
+        "evidence": [
+          "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10"
+        ],
+        "actions": [
+          "dismiss"
+        ],
+        "status": "new",
+        "createdAt": "2026-11-23T05:10:00Z"
+      }
+    }
+  }
+]

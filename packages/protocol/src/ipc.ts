@@ -12,3 +12,13 @@ export const ipcEnvelopeSchema = z.discriminatedUnion('ok', [
 ]);
 export type IpcError = z.infer<typeof ipcErrorSchema>;
 export type IpcEnvelope<T> = { ok: true; value: T } | { ok: false; error: IpcError };
+
+/** IPC 응답은 Electron 예외 직렬화에 의존하지 않고 성공값을 반환하거나 오류 객체를 던진다. */
+export function unwrapIpcEnvelope<T>(payload: unknown, valueSchema: z.ZodType<T>): T {
+  const envelope = ipcEnvelopeSchema.safeParse(payload);
+  if (!envelope.success) throw { code: 'internal_error', message: '잘못된 IPC 응답입니다.' } satisfies IpcError;
+  if (!envelope.data.ok) throw envelope.data.error;
+  const value = valueSchema.safeParse(envelope.data.value);
+  if (!value.success) throw { code: 'internal_error', message: '잘못된 IPC 응답입니다.' } satisfies IpcError;
+  return value.data;
+}

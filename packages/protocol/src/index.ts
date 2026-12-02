@@ -16,7 +16,7 @@ export { apiErrorSchema, seqSchema } from './common';
 export type { ApiError, Seq } from './common';
 export { teamEventSchema } from './events';
 export type { TeamEvent } from './events';
-export { ipcErrorSchema, ipcEnvelopeSchema } from './ipc';
+export { ipcErrorSchema, ipcEnvelopeSchema, unwrapIpcEnvelope } from './ipc';
 export type { IpcError, IpcEnvelope } from './ipc';
 export { ackSchema, helloOkSchema, helloSchema, pingSchema, presenceUpdateSchema, publishSchema, snapshotApplySchema, snapshotReadySchema, snapshotSubscribedSchema, snapshotSubscribeSchema, stateChangedSchema } from './websocket';
 export { agentStatusSchema, memberSchema, onboardingSchema, roleSchema, userSchema, workspaceSchema, workspaceTypeSchema } from './domain';

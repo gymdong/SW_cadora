@@ -36,7 +36,7 @@ public final class TeamEventValidator {
         return FileClassifier.classify(p).excluded() == null;
     }
     public static boolean valid(JsonNode node) {
-        if (node == null || !node.isObject() || !uuid(node.get("id")) || node.get("v") == null || !node.get("v").isIntegralNumber() || !node.get("v").toString().equals("1") ||
+        if (node == null || !node.isObject() || !uuid(node.get("id")) || node.get("v") == null || !node.get("v").isNumber() || node.get("v").asDouble() != 1.0 ||
             !identifier(node.get("workspaceId")) || !identifier(node.get("userId")) || !date(node.get("at")) || !string(node.get("type"))) return false;
         return switch (node.get("type").asString()) {
             case "agent_run" -> fields(node, "agentRunId", "tool", "taskTitle", "branch", "status", "observe") && uuid(node.get("agentRunId")) &&

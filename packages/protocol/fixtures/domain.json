@@ -1,0 +1,77 @@
+[
+  {
+    "kind": "user",
+    "valid": true,
+    "value": {
+      "id": "u1",
+      "displayName": "사용자",
+      "avatarUrl": null
+    }
+  },
+  {
+    "kind": "user",
+    "valid": false,
+    "value": {
+      "id": "",
+      "displayName": "사용자",
+      "avatarUrl": null
+    }
+  },
+  {
+    "kind": "workspace",
+    "valid": true,
+    "value": {
+      "id": "ws1",
+      "name": "팀",
+      "type": "DEV_TEAM",
+      "configVersion": 0,
+      "discordUrl": null
+    }
+  },
+  {
+    "kind": "workspace",
+    "valid": false,
+    "value": {
+      "id": "ws1",
+      "name": "팀",
+      "type": "PERSONAL",
+      "configVersion": 0,
+      "discordUrl": null
+    }
+  },
+  {
+    "kind": "member",
+    "valid": true,
+    "value": {
+      "userId": "u1",
+      "displayName": "사용자",
+      "role": "VIEWER",
+      "appliedVersion": 0,
+      "onboarding": null,
+      "online": false
+    }
+  },
+  {
+    "kind": "member",
+    "valid": false,
+    "value": {
+      "userId": "u1",
+      "displayName": "사용자",
+      "role": "ADMIN",
+      "appliedVersion": 0,
+      "onboarding": null,
+      "online": false
+    }
+  },
+  {
+    "kind": "workspace",
+    "valid": true,
+    "value": {
+      "id": "w",
+      "name": "team",
+      "type": "CUSTOM",
+      "configVersion": 1.0,
+      "discordUrl": null
+    }
+  }
+]
