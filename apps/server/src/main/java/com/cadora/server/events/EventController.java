@@ -21,8 +21,10 @@ import org.springframework.web.bind.annotation.*;
 public class EventController {
     private final TokenService tokens;
     private final EventStore store;
+    private final JdbcTemplate jdbc;
     public EventController(JdbcTemplate jdbc, PlatformTransactionManager manager,
             @Value("${cadora.auth.signing-key}") String key) {
+        this.jdbc = jdbc;
         Clock clock = Clock.systemUTC();
         this.tokens = new TokenService(key.getBytes(StandardCharsets.UTF_8), clock);
         this.store = new EventStore(jdbc, new TransactionTemplate(manager), clock);
@@ -38,6 +40,8 @@ public class EventController {
         final String principal;
         try { principal = tokens.authenticate(authorization.substring(7)); }
         catch (JwtException ex) { return error(HttpStatus.UNAUTHORIZED, "unauthenticated", null); }
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE id=?", Integer.class, principal) == 0)
+            return error(HttpStatus.UNAUTHORIZED, "unauthenticated", null);
         int pageSize = 100;
         if (limit != null) {
             if (!limit.matches("[1-9][0-9]*")) return error(HttpStatus.BAD_REQUEST, "invalid_request", null);
