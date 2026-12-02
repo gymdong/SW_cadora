@@ -118,6 +118,44 @@ class ExperimentalSocketIntegrationTest {
         assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("code").asString()).isEqualTo("forbidden");
         socket.sendClose(1000,"done").join();
     }
+    @Test void unreadSocketDoesNotHoldTeamCommitLock() throws Exception {
+        var batch=new java.util.ArrayList<Object[]>(); String branch="x".repeat(100_000);
+        for(int i=1;i<=120;i++) {
+            String event="{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+user+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\"agent_run\",\"agentRunId\":\"11111111-1111-4111-8111-111111111111\",\"tool\":\"codex\",\"taskTitle\":null,\"branch\":\""+branch+"\",\"status\":\"running\",\"observe\":\"process\"}";
+            batch.add(new Object[]{ws,i,i,event});
+        }
+        db.batchUpdate("INSERT INTO team_events(workspace_id,seq,state_revision,event,received_at) VALUES(?,?,?,?,UTC_TIMESTAMP(6))",batch);
+        db.update("UPDATE workspaces SET last_event_seq=120,state_revision=120 WHERE id=?",ws);
+        try(var raw=new java.net.Socket()) {
+            raw.setReceiveBufferSize(1024); raw.connect(new java.net.InetSocketAddress("127.0.0.1",port)); raw.setSoTimeout(5000);
+            var output=raw.getOutputStream(); var input=raw.getInputStream();
+            String header="GET /v1/ws HTTP/1.1\r\nHost: localhost:"+port+"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==\r\nAuthorization: Bearer "+token(Clock.systemUTC())+"\r\n\r\n";
+            output.write(header.getBytes(StandardCharsets.US_ASCII)); output.flush();
+            int state=0; while(state<4) { int b=input.read(); assertThat(b).isNotEqualTo(-1); state=(state==0&&b==13)?1:(state==1&&b==10)?2:(state==2&&b==13)?3:(state==3&&b==10)?4:0; }
+            byte[] hello=("{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"0\"}]}").getBytes(StandardCharsets.UTF_8);
+            var frame=new java.io.DataOutputStream(output); frame.writeByte(0x81); frame.writeByte(0x80|126); frame.writeShort(hello.length); byte[] mask={1,2,3,4}; frame.write(mask); for(int i=0;i<hello.length;i++) frame.writeByte(hello[i]^mask[i%4]); frame.flush();
+            Thread.sleep(500);
+            var store=new EventStore(db,new TransactionTemplate(manager),Clock.systemUTC(),boundary);
+            var event=json.readTree("{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+user+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\"agent_activity\",\"agentRunId\":\"11111111-1111-4111-8111-111111111111\",\"activity\":\"turn_end\"}");
+            try(var pool=Executors.newSingleThreadExecutor()) {
+                assertThat(pool.submit(() -> store.publish(user,event)).get(3,TimeUnit.SECONDS).seq()).isEqualTo("121");
+                var fill=pool.submit(() -> { for(int i=0;i<501;i++) {
+                    var copy=(tools.jackson.databind.node.ObjectNode)event.deepCopy(); copy.put("id",UUID.randomUUID().toString()); store.publish(user,copy);
+                } return true; });
+                assertThat(fill.get(12,TimeUnit.SECONDS)).isTrue();
+            }
+            raw.setSoTimeout(10000); boolean resync=false;
+            for(int i=0;i<150&&!resync;i++) {
+                int first=input.read(), second=input.read(); assertThat(first).isNotEqualTo(-1); assertThat(second).isNotEqualTo(-1);
+                long length=second&127; if(length==126) length=((long)input.read()<<8)|input.read();
+                else if(length==127) { length=0; for(int j=0;j<8;j++) length=(length<<8)|input.read(); }
+                assertThat(length).isLessThan(200_000); byte[] payload=input.readNBytes((int)length); assertThat(payload).hasSize((int)length);
+                if((first&15)==1 && new String(payload,StandardCharsets.UTF_8).contains("resync_required")) resync=true;
+                if((first&15)==8) break;
+            }
+            assertThat(resync).isTrue();
+        }
+    }
     @Test void expiredTokenClosesIdleConnectionAndInvalidTokenCannotHandshake() throws Exception {
         assertThatThrownBy(() -> connect("invalid",new Listener())).isInstanceOf(CompletionException.class);
         var listener=new Listener(); var clock=Clock.offset(Clock.systemUTC(),Duration.ofSeconds(-897));

@@ -25,6 +25,8 @@ import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.web.socket.*;
 import org.springframework.web.socket.config.annotation.*;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
+import org.springframework.web.socket.adapter.standard.StandardWebSocketSession;
+import java.util.function.Supplier;
 import org.springframework.web.socket.server.HandshakeInterceptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -69,16 +71,30 @@ public class ExperimentalSocket implements WebSocketConfigurer {
     private class Connection {
         final WebSocketSession socket; final String token,principal;
         final Map<String,Sub> teams=new ConcurrentHashMap<>();
-        final ThreadPoolExecutor sender=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1000),r -> { Thread t=new Thread(r,"sync-ws-output"); t.setDaemon(true); return t; });
+        final ThreadPoolExecutor sender=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(25100),r -> { Thread t=new Thread(r,"sync-ws-output"); t.setDaemon(true); return t; });
         Connection(WebSocketSession s) { socket=s; token=(String)s.getAttributes().get("token"); principal=(String)s.getAttributes().get("principal"); }
         void enqueue(Runnable task) { try { sender.execute(task); } catch (RejectedExecutionException e) { closeSocket(CloseStatus.SERVER_ERROR); } }
         void closeSocket(CloseStatus status) { try { synchronized(socket) { if(socket.isOpen()) socket.close(status); } } catch(Exception ignored) {} }
         void send(String data) { try { synchronized(socket) { if(socket.isOpen()) socket.sendMessage(new TextMessage(data)); } } catch(Exception e) { closeSocket(CloseStatus.SERVER_ERROR); } }
+        boolean sendAuthorized(String workspace,Supplier<Boolean> authorized,Supplier<String> body) {
+            synchronized(socket) {
+                if(!socket.isOpen()) return false;
+                if(!(socket instanceof StandardWebSocketSession standard)) { closeSocket(CloseStatus.SERVER_ERROR); return false; }
+                var nativeSocket=standard.getNativeSession(jakarta.websocket.Session.class);
+                if(nativeSocket==null) { closeSocket(CloseStatus.SERVER_ERROR); return false; }
+                nativeSocket.getAsyncRemote().setSendTimeout(5000);
+                var result=new java.util.concurrent.atomic.AtomicReference<Future<Void>>();
+                boolean allowed=boundary.runAuthorized(workspace,authorized,() -> result.set(nativeSocket.getAsyncRemote().sendText(body.get())));
+                if(!allowed) return false;
+                try { result.get().get(5,TimeUnit.SECONDS); return true; }
+                catch(Exception e) { result.get().cancel(true); closeSocket(CloseStatus.SERVER_ERROR); return false; }
+            }
+        }
         void cleanup() { for(Sub sub:teams.values()) sub.close(); teams.clear(); sender.shutdownNow(); }
     }
     private class Sub {
         final Connection connection; final String workspace; final List<TeamCommitBoundary.Change> pending=new ArrayList<>();
-        AutoCloseable registration; boolean replaying=true,closed=false,viewer=false; long last;
+        AutoCloseable registration; boolean replaying=true,closed=false,viewer=false; int queued=0; long last;
         Sub(Connection connection,String workspace,long last) { this.connection=connection; this.workspace=workspace; this.last=last; }
         boolean install(AutoCloseable handle) { boolean active; synchronized(this) { active=!closed; if(active) registration=handle; } if(!active) { try { handle.close(); } catch(Exception ignored) {} } return active; }
         synchronized void receive(TeamCommitBoundary.Change change) {
@@ -90,24 +106,26 @@ public class ExperimentalSocket implements WebSocketConfigurer {
         }
         void deliver(TeamCommitBoundary.Change change) {
             if(viewer) {
-                JsonNode msg=json.readTree(change.message());
-                if(msg.has("resources") && msg.get("resources").isArray()) {
-                    for(JsonNode resource:msg.get("resources")) if(resource.asString().equals("config")) {
-                        connection.enqueue(() -> {
-                            boolean sent=boundary.runAuthorized(workspace,() -> subscriptions.configAllowed(workspace,connection.token),() -> {
-                                Integer version=db.queryForObject("SELECT config_version FROM workspaces WHERE id=?",Integer.class,workspace);
-                                ObjectNode update=json.createObjectNode(); update.put("t","config.updated"); update.put("workspaceId",workspace); update.put("version",version); connection.send(json.writeValueAsString(update));
-                            });
-                            if(!sent) close();
-                        });
-                        break;
-                    }
-                }
-                return;
+                JsonNode msg=json.readTree(change.message()); boolean config=false;
+                if(msg.has("resources") && msg.get("resources").isArray()) for(JsonNode resource:msg.get("resources")) if(resource.asString().equals("config")) config=true;
+                if(!config) return;
+            } else {
+                if(change.eventSeq()!=null && change.eventSeq()<=last) return;
+                if(change.eventSeq()!=null) last=change.eventSeq();
             }
-            if(change.eventSeq()!=null && change.eventSeq()<=last) return;
-            if(change.eventSeq()!=null) last=change.eventSeq();
-            connection.enqueue(() -> { if(!boundary.runAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),() -> connection.send(change.message()))) close(); });
+            if(queued>=500) { closed=true; pending.clear(); connection.enqueue(() -> { error(connection,"resync_required",null,workspace); close(); }); return; }
+            queued++;
+            connection.enqueue(() -> {
+                try {
+                    synchronized(this) { if(closed) return; }
+                    boolean sent=connection.sendAuthorized(workspace,() -> viewer?subscriptions.configAllowed(workspace,connection.token):subscriptions.allowed(workspace,connection.token),() -> {
+                        if(!viewer) return change.message();
+                        Integer version=db.queryForObject("SELECT config_version FROM workspaces WHERE id=?",Integer.class,workspace);
+                        ObjectNode update=json.createObjectNode(); update.put("t","config.updated"); update.put("workspaceId",workspace); update.put("version",version); return json.writeValueAsString(update);
+                    });
+                    if(!sent) close();
+                } finally { synchronized(this) { queued--; } }
+            });
         }
         void finish(List<EventStore.Event> firstPage) {
             List<EventStore.Event> page=firstPage;
@@ -118,7 +136,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                         long seq=Long.parseLong(event.seq()); if(seq<=last) continue;
                         ObjectNode message=json.createObjectNode(); message.put("t","event"); message.put("seq",event.seq()); message.put("stateRevision",event.stateRevision()); message.set("event",event.event());
                         String text=json.writeValueAsString(message);
-                        if(!boundary.runAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),() -> connection.send(text))) { close(); return; }
+                        if(!connection.sendAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),() -> text)) { close(); return; }
                         last=seq;
                     }
                     if(page.size()<500) break;
