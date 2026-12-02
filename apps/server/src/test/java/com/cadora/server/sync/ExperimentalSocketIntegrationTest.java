@@ -34,7 +34,8 @@ class ExperimentalSocketIntegrationTest {
     @AfterEach void cleanup() { db.update("DELETE FROM workspaces WHERE id=?",ws); db.update("DELETE FROM users WHERE id=?",user); }
     static class Listener implements WebSocket.Listener {
         final BlockingQueue<String> messages=new LinkedBlockingQueue<>(); final CompletableFuture<Integer> closed=new CompletableFuture<>();
-        public CompletionStage<?> onText(WebSocket socket,CharSequence data,boolean last) { messages.add(data.toString()); socket.request(1); return null; }
+        final StringBuilder parts=new StringBuilder();
+        public CompletionStage<?> onText(WebSocket socket,CharSequence data,boolean last) { parts.append(data); if(last) { messages.add(parts.toString()); parts.setLength(0); } socket.request(1); return null; }
         public CompletionStage<?> onClose(WebSocket socket,int code,String reason) { closed.complete(code); return null; }
         public void onError(WebSocket socket,Throwable error) { closed.completeExceptionally(error); }
     }
@@ -85,6 +86,37 @@ class ExperimentalSocketIntegrationTest {
             writes.get(15,TimeUnit.SECONDS);
             for(int i=1;i<=30;i++) { String message=listener.messages.poll(10,TimeUnit.SECONDS); assertThat(message).isNotNull(); assertThat(json.readTree(message).get("seq").asString()).isEqualTo(Integer.toString(i)); }
         } finally { socket.sendClose(1000,"done").join(); }
+    }
+    @Test void replaysMoreThanOutputQueueCapacityInOrder() throws Exception {
+        var batch=new java.util.ArrayList<Object[]>();
+        for(int i=1;i<=1200;i++) {
+            String event="{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+user+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\"agent_activity\",\"agentRunId\":\"11111111-1111-4111-8111-111111111111\",\"activity\":\"turn_end\"}";
+            batch.add(new Object[]{ws,i,i,event});
+        }
+        db.batchUpdate("INSERT INTO team_events(workspace_id,seq,state_revision,event,received_at) VALUES(?,?,?,?,UTC_TIMESTAMP(6))",batch);
+        db.update("UPDATE workspaces SET last_event_seq=1200,state_revision=1200 WHERE id=?",ws);
+        var listener=new Listener(); var socket=connect(token(Clock.systemUTC()),listener);
+        socket.sendText("{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"0\"}]}",true).join();
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isEqualTo("hello.ok");
+        for(int i=1;i<=1200;i++) { String message=listener.messages.poll(10,TimeUnit.SECONDS); assertThat(message).isNotNull(); assertThat(json.readTree(message).get("seq").asString()).isEqualTo(Integer.toString(i)); }
+        socket.sendClose(1000,"done").join();
+    }
+    @Test void viewerReceivesOnlyMinimalConfigNotification() throws Exception {
+        db.update("UPDATE memberships SET role='VIEWER' WHERE workspace_id=? AND user_id=?",ws,user);
+        var listener=new Listener(); var socket=connect(token(Clock.systemUTC()),listener);
+        socket.sendText("{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"0\"}]}",true).join();
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("subscriptions").get(0).get("status").asString()).isEqualTo("subscribed");
+        boundary.commit(ws,() -> {
+            db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws);
+            db.update("UPDATE workspaces SET config_version=1,state_revision=1 WHERE id=?",ws);
+            return new TeamCommitBoundary.Result<>(true,new TeamCommitBoundary.Change(1,null,"{\"t\":\"state.changed\",\"workspaceId\":\""+ws+"\",\"stateRevision\":\"1\",\"resources\":[\"config\"]}"));
+        });
+        var update=json.readTree(listener.messages.poll(5,TimeUnit.SECONDS));
+        assertThat(update.get("t").asString()).isEqualTo("config.updated"); assertThat(update.propertyNames()).containsExactlyInAnyOrder("t","workspaceId","version");
+        String event="{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+user+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\"agent_activity\",\"agentRunId\":\"11111111-1111-4111-8111-111111111111\",\"activity\":\"turn_end\"}";
+        socket.sendText("{\"t\":\"event.publish\",\"rid\":\"p\",\"event\":"+event+"}",true).join();
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("code").asString()).isEqualTo("forbidden");
+        socket.sendClose(1000,"done").join();
     }
     @Test void expiredTokenClosesIdleConnectionAndInvalidTokenCannotHandshake() throws Exception {
         assertThatThrownBy(() -> connect("invalid",new Listener())).isInstanceOf(CompletionException.class);

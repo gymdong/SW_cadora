@@ -78,7 +78,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
     }
     private class Sub {
         final Connection connection; final String workspace; final List<TeamCommitBoundary.Change> pending=new ArrayList<>();
-        AutoCloseable registration; boolean replaying=true,closed=false; long last;
+        AutoCloseable registration; boolean replaying=true,closed=false,viewer=false; long last;
         Sub(Connection connection,String workspace,long last) { this.connection=connection; this.workspace=workspace; this.last=last; }
         boolean install(AutoCloseable handle) { boolean active; synchronized(this) { active=!closed; if(active) registration=handle; } if(!active) { try { handle.close(); } catch(Exception ignored) {} } return active; }
         synchronized void receive(TeamCommitBoundary.Change change) {
@@ -89,19 +89,47 @@ public class ExperimentalSocket implements WebSocketConfigurer {
             } else deliver(change);
         }
         void deliver(TeamCommitBoundary.Change change) {
+            if(viewer) {
+                JsonNode msg=json.readTree(change.message());
+                if(msg.has("resources") && msg.get("resources").isArray()) {
+                    for(JsonNode resource:msg.get("resources")) if(resource.asString().equals("config")) {
+                        connection.enqueue(() -> {
+                            boolean sent=boundary.runAuthorized(workspace,() -> subscriptions.configAllowed(workspace,connection.token),() -> {
+                                Integer version=db.queryForObject("SELECT config_version FROM workspaces WHERE id=?",Integer.class,workspace);
+                                ObjectNode update=json.createObjectNode(); update.put("t","config.updated"); update.put("workspaceId",workspace); update.put("version",version); connection.send(json.writeValueAsString(update));
+                            });
+                            if(!sent) close();
+                        });
+                        break;
+                    }
+                }
+                return;
+            }
             if(change.eventSeq()!=null && change.eventSeq()<=last) return;
             if(change.eventSeq()!=null) last=change.eventSeq();
             connection.enqueue(() -> { if(!boundary.runAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),() -> connection.send(change.message()))) close(); });
         }
-        synchronized void finish(List<EventStore.Event> history) {
-            if(closed) return;
-            for(var event:history) {
-                long seq=Long.parseLong(event.seq()); if(seq<=last) continue; last=seq;
-                ObjectNode message=json.createObjectNode(); message.put("t","event"); message.put("seq",event.seq()); message.put("stateRevision",event.stateRevision()); message.set("event",event.event());
-                String text=json.writeValueAsString(message);
-                connection.enqueue(() -> { if(!boundary.runAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),() -> connection.send(text))) close(); });
-            }
-            for(var change:pending) deliver(change); pending.clear(); replaying=false;
+        void finish(List<EventStore.Event> firstPage) {
+            List<EventStore.Event> page=firstPage;
+            try {
+                while(true) {
+                    for(var event:page) {
+                        synchronized(this) { if(closed) return; }
+                        long seq=Long.parseLong(event.seq()); if(seq<=last) continue;
+                        ObjectNode message=json.createObjectNode(); message.put("t","event"); message.put("seq",event.seq()); message.put("stateRevision",event.stateRevision()); message.set("event",event.event());
+                        String text=json.writeValueAsString(message);
+                        if(!boundary.runAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),() -> connection.send(text))) { close(); return; }
+                        last=seq;
+                    }
+                    if(page.size()<500) break;
+                    page=events.replay(connection.principal,workspace,Long.toString(last),500).events();
+                }
+                synchronized(this) {
+                    if(closed) return;
+                    for(var change:pending) deliver(change);
+                    pending.clear(); replaying=false;
+                }
+            } catch(EventStore.Rejected e) { error(connection,e.code,null,workspace); close(); }
         }
         void close() { AutoCloseable toClose; synchronized(this) { closed=true; pending.clear(); toClose=registration; registration=null; }
             if(toClose!=null) { try { toClose.close(); } catch(Exception ignored) {} } connection.teams.remove(workspace,this); }
@@ -133,15 +161,16 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                     String ws=item.get("id").asString(),cursor=item.get("afterSeq").asString(),status="subscribed";
                     Sub sub=new Sub(c,ws,Long.parseLong(cursor));
                     try {
-                        AutoCloseable handle=subscriptions.subscribe(ws,c.token,new TeamCommitBoundary.Observer() {
+                        var roles=db.query("SELECT role FROM memberships WHERE workspace_id=? AND user_id=?",(r,n)->r.getString(1),ws,c.principal);
+                        sub.viewer=!roles.isEmpty() && roles.getFirst().equals("VIEWER");
+                        TeamCommitBoundary.Observer observer=new TeamCommitBoundary.Observer() {
                             public void committed(TeamCommitBoundary.Change change) { sub.receive(change); }
                             public void failed() { c.enqueue(() -> { error(c,"forbidden",null,ws); sub.close(); }); }
-                        });
+                        };
+                        AutoCloseable handle=sub.viewer?subscriptions.subscribeConfig(ws,c.token,observer):subscriptions.subscribe(ws,c.token,observer);
                         if(!sub.install(handle)) throw new SecurityException("forbidden");
                         c.teams.put(ws,sub); synchronized(sub) { if(sub.closed) c.teams.remove(ws,sub); }
-                        List<EventStore.Event> history=new ArrayList<>(); String after=cursor;
-                        while(true) { var page=events.replay(c.principal,ws,after,500).events(); history.addAll(page); if(page.size()<500) break; after=page.getLast().seq(); }
-                        histories.put(sub,history);
+                        histories.put(sub,sub.viewer?List.of():events.replay(c.principal,ws,cursor,500).events());
                     } catch(SecurityException e) { status=db.queryForObject("SELECT COUNT(*) FROM workspaces WHERE id=?",Integer.class,ws)==0?"not_found":"forbidden"; sub.close(); }
                     catch(EventStore.Rejected e) { status=e.code.equals("cursor_expired")?"recovery_required":e.code; sub.close(); }
                     var result=statuses.addObject(); result.put("workspaceId",ws); result.put("status",status);
