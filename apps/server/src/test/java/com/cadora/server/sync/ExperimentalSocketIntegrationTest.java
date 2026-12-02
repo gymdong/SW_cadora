@@ -119,6 +119,9 @@ class ExperimentalSocketIntegrationTest {
         socket.sendClose(1000,"done").join();
     }
     @Test void unreadSocketDoesNotHoldTeamCommitLock() throws Exception {
+        String ws2=UUID.randomUUID().toString();
+        db.update("INSERT INTO workspaces(id,name,type,created_at) VALUES(?,?,?,UTC_TIMESTAMP(6))",ws2,"test2","CUSTOM");
+        db.update("INSERT INTO memberships(workspace_id,user_id,role,joined_at) VALUES(?,?,'LEADER',UTC_TIMESTAMP(6))",ws2,user);
         var batch=new java.util.ArrayList<Object[]>(); String branch="x".repeat(100_000);
         for(int i=1;i<=120;i++) {
             String event="{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+user+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\"agent_run\",\"agentRunId\":\"11111111-1111-4111-8111-111111111111\",\"tool\":\"codex\",\"taskTitle\":null,\"branch\":\""+branch+"\",\"status\":\"running\",\"observe\":\"process\"}";
@@ -132,7 +135,7 @@ class ExperimentalSocketIntegrationTest {
             String header="GET /v1/ws HTTP/1.1\r\nHost: localhost:"+port+"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==\r\nAuthorization: Bearer "+token(Clock.systemUTC())+"\r\n\r\n";
             output.write(header.getBytes(StandardCharsets.US_ASCII)); output.flush();
             int state=0; while(state<4) { int b=input.read(); assertThat(b).isNotEqualTo(-1); state=(state==0&&b==13)?1:(state==1&&b==10)?2:(state==2&&b==13)?3:(state==3&&b==10)?4:0; }
-            byte[] hello=("{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"0\"}]}").getBytes(StandardCharsets.UTF_8);
+            byte[] hello=("{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"0\"},{\"id\":\""+ws2+"\",\"afterSeq\":\"0\"}]}").getBytes(StandardCharsets.UTF_8);
             var frame=new java.io.DataOutputStream(output); frame.writeByte(0x81); frame.writeByte(0x80|126); frame.writeShort(hello.length); byte[] mask={1,2,3,4}; frame.write(mask); for(int i=0;i<hello.length;i++) frame.writeByte(hello[i]^mask[i%4]); frame.flush();
             Thread.sleep(500);
             var store=new EventStore(db,new TransactionTemplate(manager),Clock.systemUTC(),boundary);
@@ -154,7 +157,46 @@ class ExperimentalSocketIntegrationTest {
                 if((first&15)==8) break;
             }
             assertThat(resync).isTrue();
-        }
+            var secondEvent=(tools.jackson.databind.node.ObjectNode)event.deepCopy(); secondEvent.put("id",UUID.randomUUID().toString()); secondEvent.put("workspaceId",ws2);
+            store.publish(user,secondEvent);
+            boolean received=false;
+            for(int i=0;i<20&&!received;i++) {
+                int first=input.read(), second=input.read(); assertThat(first).isNotEqualTo(-1); assertThat(second).isNotEqualTo(-1);
+                long length=second&127; if(length==126) length=((long)input.read()<<8)|input.read();
+                else if(length==127) { length=0; for(int j=0;j<8;j++) length=(length<<8)|input.read(); }
+                byte[] payload=input.readNBytes((int)length); assertThat(payload).hasSize((int)length);
+                if((first&15)==1 && new String(payload,StandardCharsets.UTF_8).contains(ws2)) received=true;
+                if((first&15)==8) break;
+            }
+            assertThat(received).isTrue();
+        } finally { db.update("DELETE FROM workspaces WHERE id=?",ws2); }
+    }
+    @Test void expiredCursorRecoverySubscriptionOverflowsAndRejectsUnappliedSnapshot() throws Exception {
+        db.update("UPDATE workspaces SET deleted_event_seq=5,last_event_seq=5 WHERE id=?",ws);
+        var listener=new Listener(); var socket=connect(token(Clock.systemUTC()),listener);
+        socket.sendText("{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"1\"}]}",true).join();
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("subscriptions").get(0).get("status").asString()).isEqualTo("recovery_required");
+        socket.sendText("{\"t\":\"snapshot.subscribe\",\"rid\":\"s1\",\"workspaceId\":\""+ws+"\"}",true).join();
+        var subscribed=json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)); assertThat(subscribed.get("t").asString()).isEqualTo("snapshot.subscribed");
+        String recoveryToken=subscribed.get("snapshotToken").asString();
+        socket.sendText("{\"t\":\"snapshot.apply\",\"rid\":\"s2\",\"workspaceId\":\""+ws+"\",\"snapshotToken\":\""+recoveryToken+"\",\"snapshotSeq\":\"5\",\"stateRevision\":\"0\"}",true).join();
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("code").asString()).isEqualTo("snapshot_invalid");
+        var store=new EventStore(db,new TransactionTemplate(manager),Clock.systemUTC(),boundary);
+        var event=(tools.jackson.databind.node.ObjectNode)json.readTree("{\"id\":\""+UUID.randomUUID()+"\",\"v\":1,\"workspaceId\":\""+ws+"\",\"userId\":\""+user+"\",\"at\":\"2026-11-25T00:00:00Z\",\"type\":\"agent_activity\",\"agentRunId\":\"11111111-1111-4111-8111-111111111111\",\"activity\":\"turn_end\"}");
+        for(int i=0;i<501;i++) { event.put("id",UUID.randomUUID().toString()); store.publish(user,event); }
+        var overflow=json.readTree(listener.messages.poll(10,TimeUnit.SECONDS)); assertThat(overflow.get("code").asString()).isEqualTo("resync_required"); assertThat(overflow.get("rid").asString()).isEqualTo("s1");
+        socket.sendClose(1000,"done").join();
+    }
+    @Test void recoverySubscriptionLosesAccessOnRoleChange() throws Exception {
+        db.update("UPDATE workspaces SET deleted_event_seq=5,last_event_seq=5 WHERE id=?",ws);
+        var listener=new Listener(); var socket=connect(token(Clock.systemUTC()),listener);
+        socket.sendText("{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"1\"}]}",true).join();
+        listener.messages.poll(5,TimeUnit.SECONDS);
+        socket.sendText("{\"t\":\"snapshot.subscribe\",\"rid\":\"s1\",\"workspaceId\":\""+ws+"\"}",true).join();
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isEqualTo("snapshot.subscribed");
+        boundary.commit(ws,() -> { db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws); db.update("UPDATE memberships SET role='VIEWER' WHERE workspace_id=? AND user_id=?",ws,user); db.update("UPDATE workspaces SET state_revision=state_revision+1 WHERE id=?",ws); long revision=db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws); return new TeamCommitBoundary.Result<>(true,new TeamCommitBoundary.Change(revision,null,"{}")); });
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("code").asString()).isEqualTo("forbidden");
+        socket.sendClose(1000,"done").join();
     }
     @Test void expiredTokenClosesIdleConnectionAndInvalidTokenCannotHandshake() throws Exception {
         assertThatThrownBy(() -> connect("invalid",new Listener())).isInstanceOf(CompletionException.class);

@@ -71,6 +71,8 @@ public class ExperimentalSocket implements WebSocketConfigurer {
     private class Connection {
         final WebSocketSession socket; final String token,principal;
         final Map<String,Sub> teams=new ConcurrentHashMap<>();
+        final Set<String> recoverable=ConcurrentHashMap.newKeySet();
+        final Map<String,Recovery> recoveries=new ConcurrentHashMap<>();
         final ThreadPoolExecutor sender=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(25100),r -> { Thread t=new Thread(r,"sync-ws-output"); t.setDaemon(true); return t; });
         Connection(WebSocketSession s) { socket=s; token=(String)s.getAttributes().get("token"); principal=(String)s.getAttributes().get("principal"); }
         void enqueue(Runnable task) { try { sender.execute(task); } catch (RejectedExecutionException e) { closeSocket(CloseStatus.SERVER_ERROR); } }
@@ -90,7 +92,19 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                 catch(Exception e) { result.get().cancel(true); closeSocket(CloseStatus.SERVER_ERROR); return false; }
             }
         }
-        void cleanup() { for(Sub sub:teams.values()) sub.close(); teams.clear(); sender.shutdownNow(); }
+        void cleanup() { for(Sub sub:teams.values()) sub.close(); teams.clear(); for(Recovery recovery:recoveries.values()) recovery.close(); recoveries.clear(); sender.shutdownNow(); }
+    }
+    private class Recovery {
+        final Connection connection; final String workspace,rid; final SnapshotBuffer buffer;
+        AutoCloseable registration; ScheduledFuture<?> expiry; boolean closed;
+        Recovery(Connection c,String ws,String rid) { connection=c; workspace=ws; this.rid=rid; buffer=new SnapshotBuffer(c.socket.getId(),c.principal,ws,Clock.systemUTC()); }
+        synchronized boolean install(AutoCloseable handle) { if(closed) { try { handle.close(); } catch(Exception ignored) {} return false; } registration=handle; return true; }
+        void receive(TeamCommitBoundary.Change change) {
+            var result=buffer.append(new SnapshotBuffer.Change(change.revision(),change.eventSeq(),change.message()));
+            if(result==SnapshotBuffer.Append.OVERFLOW) { connection.enqueue(() -> { error(connection,"resync_required",rid,workspace); close(); }); }
+        }
+        void close() { AutoCloseable handle; ScheduledFuture<?> timer; synchronized(this) { if(closed) return; closed=true; buffer.invalidate(); handle=registration; registration=null; timer=expiry; expiry=null; }
+            if(timer!=null) timer.cancel(false); if(handle!=null) try { handle.close(); } catch(Exception ignored) {} connection.recoveries.remove(workspace,this); }
     }
     private class Sub {
         final Connection connection; final String workspace; final List<TeamCommitBoundary.Change> pending=new ArrayList<>();
@@ -190,11 +204,27 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                         c.teams.put(ws,sub); synchronized(sub) { if(sub.closed) c.teams.remove(ws,sub); }
                         histories.put(sub,sub.viewer?List.of():events.replay(c.principal,ws,cursor,500).events());
                     } catch(SecurityException e) { status=db.queryForObject("SELECT COUNT(*) FROM workspaces WHERE id=?",Integer.class,ws)==0?"not_found":"forbidden"; sub.close(); }
-                    catch(EventStore.Rejected e) { status=e.code.equals("cursor_expired")?"recovery_required":e.code; sub.close(); }
+                    catch(EventStore.Rejected e) { status=e.code.equals("cursor_expired")?"recovery_required":e.code; if(status.equals("recovery_required")) c.recoverable.add(ws); sub.close(); }
                     var result=statuses.addObject(); result.put("workspaceId",ws); result.put("status",status);
                 }
                 session.getAttributes().put("hello",true); c.send(json.writeValueAsString(response));
                 histories.forEach(Sub::finish);
+            } else if(type.equals("snapshot.subscribe")) {
+                String ws=request.get("workspaceId").asString();
+                if(!c.recoverable.contains(ws) || c.recoveries.containsKey(ws)) { error(c,"snapshot_invalid",rid,ws); return; }
+                Recovery recovery=new Recovery(c,ws,rid);
+                try {
+                    AutoCloseable handle=subscriptions.subscribe(ws,c.token,new TeamCommitBoundary.Observer() {
+                        public void committed(TeamCommitBoundary.Change change) { recovery.receive(change); }
+                        public void failed() { c.enqueue(() -> { error(c,"forbidden",rid,ws); recovery.close(); }); }
+                    });
+                    if(!recovery.install(handle)) { error(c,"snapshot_invalid",rid,ws); return; }
+                    c.recoveries.put(ws,recovery);
+                    synchronized(recovery) { if(recovery.closed) c.recoveries.remove(ws,recovery); else recovery.expiry=timers.schedule(recovery::close,60,TimeUnit.SECONDS); }
+                    ObjectNode reply=json.createObjectNode(); reply.put("t","snapshot.subscribed"); reply.put("rid",rid); reply.put("workspaceId",ws); reply.put("snapshotToken",recovery.buffer.token()); c.send(json.writeValueAsString(reply));
+                } catch(SecurityException e) { recovery.close(); error(c,"forbidden",rid,ws); }
+            } else if(type.equals("snapshot.apply")) {
+                error(c,"snapshot_invalid",rid,request.get("workspaceId").asString());
             } else if(type.equals("ping")) {
                 ObjectNode reply=json.createObjectNode(); reply.put("t","pong"); reply.put("rid",rid); c.send(json.writeValueAsString(reply));
             } else if(type.equals("event.publish")) {
