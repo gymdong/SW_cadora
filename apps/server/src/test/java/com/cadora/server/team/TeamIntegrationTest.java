@@ -99,5 +99,14 @@ class TeamIntegrationTest {
             assertThat(List.of(one.get(10,TimeUnit.SECONDS),two.get(10,TimeUnit.SECONDS))).containsExactlyInAnyOrder("ok","last_leader");}
         assertThat(db.queryForObject("SELECT COUNT(*) FROM memberships WHERE workspace_id=? AND role='LEADER'",Integer.class,ws)).isEqualTo(1);
     }
+    @Test void workspaceInputsFollowSharedProtocolRules() {
+        assertThat(api.patch(authA,ws,node("{\"name\":\"\\u00a0Team\\u00a0\",\"discordUrl\":\"http://example.test/channel\"}")).name()).isEqualTo("Team");
+        assertThat(api.get(authA,ws).discordUrl()).isEqualTo("http://example.test/channel");
+        assertThatThrownBy(()->api.patch(authA,ws,node("{\"discordUrl\":\"https://user:pass@example.test\"}"))).isInstanceOf(TeamController.Failure.class);
+        assertThatThrownBy(()->api.patch(authA,ws,node("{\"name\":\"\\u00a0\"}"))).isInstanceOf(TeamController.Failure.class);
+        assertThatThrownBy(()->api.historyRequest(authA,ws,"+1")).isInstanceOf(TeamController.Failure.class);
+        assertThatThrownBy(()->api.historyRequest(authA,ws,"")).isInstanceOf(TeamController.Failure.class);
+        assertThat(api.historyRequest(authA,ws,"000000000000000001")).isEmpty();
+    }
     private String removeAfter(CountDownLatch gate,String auth,String target) throws InterruptedException {gate.await();try{api.removeMember(auth,ws,target);return "ok";}catch(TeamController.Failure e){return e.code;}}
 }
