@@ -32,6 +32,7 @@ public class AuthController {
     private final TransactionTemplate transactions;
     private final TokenService tokens;
     private final RefreshSessions sessions;
+    private final GithubDeviceFlow github;
     private final boolean devLogin;
 
     public AuthController(JdbcTemplate jdbc, PlatformTransactionManager manager, Environment environment,
@@ -42,8 +43,37 @@ public class AuthController {
         Clock clock = Clock.systemUTC();
         this.tokens = new TokenService(key.getBytes(StandardCharsets.UTF_8), clock);
         this.sessions = new RefreshSessions(jdbc, transactions, tokens, clock);
+        this.github = new GithubDeviceFlow(environment.getProperty("cadora.auth.github-client-id", ""), new GithubDeviceFlow.HttpProvider(), clock);
         this.devLogin = enabled && !"production".equalsIgnoreCase(environment.getProperty("NODE_ENV", ""))
             && !environment.acceptsProfiles(Profiles.of("production"));
+    }
+
+    record DeviceRequest(String deviceCode) {}
+    @PostMapping("/auth/github/device")
+    ResponseEntity<?> device() {
+        try { return ResponseEntity.ok(github.start()); }
+        catch (GithubDeviceFlow.Unavailable e) { return error(HttpStatus.SERVICE_UNAVAILABLE,"provider_unavailable"); }
+    }
+
+    @PostMapping("/auth/github/poll")
+    ResponseEntity<?> poll(@RequestBody(required=false) DeviceRequest request) {
+        if(request==null || request.deviceCode()==null || request.deviceCode().isBlank()) return error(HttpStatus.BAD_REQUEST,"invalid_request");
+        try {
+            var result=github.poll(request.deviceCode());
+            return switch(result.status()) {
+                case "pending" -> ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("status","pending"));
+                case "denied" -> error(HttpStatus.FORBIDDEN,"device_denied");
+                case "expired" -> error(HttpStatus.GONE,"device_expired");
+                case "slow_down" -> ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of("error",Map.of("code","slow_down","message","slow_down","details",Map.of("retryAfterSeconds",result.retryAfter()))));
+                case "success" -> transactions.execute(status->{
+                    var identity=result.identity(); String newId=UUID.randomUUID().toString();
+                    jdbc.update("INSERT INTO users(id,github_id,display_name,avatar_url,created_at) VALUES(?,?,?,?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE display_name=VALUES(display_name),avatar_url=VALUES(avatar_url)",newId,identity.githubId(),identity.displayName(),identity.avatarUrl());
+                    User user=jdbc.queryForObject("SELECT id,display_name,avatar_url FROM users WHERE github_id=?",(row,n)->new User(row.getString(1),row.getString(2),row.getString(3)),identity.githubId());
+                    var session=sessions.create(user.id()); return ResponseEntity.ok(new Login(tokens.issueAccessToken(user.id()),session.token(),user));
+                });
+                default -> error(HttpStatus.SERVICE_UNAVAILABLE,"provider_unavailable");
+            };
+        } catch(GithubDeviceFlow.Unavailable e) {return error(HttpStatus.SERVICE_UNAVAILABLE,"provider_unavailable");}
     }
 
     @PostMapping("/auth/dev-login")
