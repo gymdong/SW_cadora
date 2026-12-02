@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.stereotype.Component;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -19,6 +20,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * Transaction work must also lock the workspace row before reading or mutating team state.
  * Observers must only enqueue nonblocking work and must not reenter this boundary.
  */
+@Component
 public final class TeamCommitBoundary {
     public record Change(long revision, Long eventSeq, String message) {
         public Change {

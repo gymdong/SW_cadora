@@ -1,6 +1,8 @@
 package com.cadora.server.events;
 
 import com.cadora.server.auth.TokenService;
+import com.cadora.server.sync.TeamCommitBoundary;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.Map;
@@ -24,10 +26,15 @@ public class EventController {
     private final JdbcTemplate jdbc;
     public EventController(JdbcTemplate jdbc, PlatformTransactionManager manager,
             @Value("${cadora.auth.signing-key}") String key) {
+        this(jdbc, manager, key, new TeamCommitBoundary(manager));
+    }
+    @Autowired
+    public EventController(JdbcTemplate jdbc, PlatformTransactionManager manager,
+            @Value("${cadora.auth.signing-key}") String key, TeamCommitBoundary boundary) {
         this.jdbc = jdbc;
         Clock clock = Clock.systemUTC();
         this.tokens = new TokenService(key.getBytes(StandardCharsets.UTF_8), clock);
-        this.store = new EventStore(jdbc, new TransactionTemplate(manager), clock);
+        this.store = new EventStore(jdbc, new TransactionTemplate(manager), clock, boundary);
     }
     record SequencedEvent(String seq, tools.jackson.databind.JsonNode event) {}
     @GetMapping("/{workspaceId}/events")

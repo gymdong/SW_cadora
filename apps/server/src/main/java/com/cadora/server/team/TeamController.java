@@ -1,6 +1,8 @@
 package com.cadora.server.team;
 
 import com.cadora.server.auth.TokenService;
+import com.cadora.server.sync.TeamCommitBoundary;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.cadora.server.protocol.ConfigValidator;
 import com.cadora.server.protocol.DomainValidator;
 import com.cadora.server.rules.PrivacyCheck;
@@ -31,6 +33,7 @@ import tools.jackson.databind.node.ObjectNode;
 public class TeamController {
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
+    private final TeamCommitBoundary boundary;
     private final TokenService tokens;
     private final JsonMapper json = new JsonMapper();
     private static final Set<String> TYPES = Set.of("DEV_TEAM", "ASSIGNMENT", "CONTEST", "CUSTOM");
@@ -50,7 +53,11 @@ public class TeamController {
         Failure(HttpStatus status, String code, Map<String,Object> details) { this.status=status; this.code=code; this.details=details; }
     }
     public TeamController(JdbcTemplate db, PlatformTransactionManager manager, @Value("${cadora.auth.signing-key}") String key) {
-        this.db=db; this.tx=new TransactionTemplate(manager); this.tokens=new TokenService(key.getBytes(StandardCharsets.UTF_8), Clock.systemUTC());
+        this(db, manager, key, new TeamCommitBoundary(manager));
+    }
+    @Autowired
+    public TeamController(JdbcTemplate db, PlatformTransactionManager manager, @Value("${cadora.auth.signing-key}") String key, TeamCommitBoundary boundary) {
+        this.db=db; this.tx=new TransactionTemplate(manager); this.boundary=boundary; this.tokens=new TokenService(key.getBytes(StandardCharsets.UTF_8), Clock.systemUTC());
     }
     @ExceptionHandler(Failure.class)
     ResponseEntity<?> failure(Failure e) {
@@ -131,21 +138,31 @@ public class TeamController {
         Member m=member(ws,target);
         if(m.role.equals("LEADER") && !"LEADER".equals(next) && db.queryForObject("SELECT COUNT(*) FROM memberships WHERE workspace_id=? AND role='LEADER'",Integer.class,ws)==1) throw new Failure(HttpStatus.CONFLICT,"last_leader");
     }
+    private <T> TeamCommitBoundary.Result<T> memberChange(String ws, T value, boolean changed) {
+        if (!changed) return new TeamCommitBoundary.Result<>(value,null);
+        db.update("UPDATE workspaces SET state_revision=state_revision+1 WHERE id=?",ws);
+        long revision=db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws);
+        ObjectNode notice=json.createObjectNode(); notice.put("t","state.changed"); notice.put("workspaceId",ws);
+        notice.put("stateRevision",Long.toString(revision)); notice.putArray("resources").add("members");
+        return new TeamCommitBoundary.Result<>(value,new TeamCommitBoundary.Change(revision,null,json.writeValueAsString(notice)));
+    }
     @PatchMapping("/workspaces/{ws}/members/{target}")
     Member changeRole(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@PathVariable String target,@RequestBody JsonNode input) {
         String user=user(auth); fields(input,Set.of("role"),Set.of("role")); String next=string(input,"role"); if(!ROLES.contains(next)) throw bad();
-        return tx.execute(s->{workspace(ws,true);leader(ws,user);protectLast(ws,target,next);db.update("UPDATE memberships SET role=? WHERE workspace_id=? AND user_id=?",next,ws,target);return member(ws,target);});
+        return boundary.commit(ws,()->{workspace(ws,true);leader(ws,user);protectLast(ws,target,next); boolean changed=!member(ws,target).role().equals(next);
+            if(changed) db.update("UPDATE memberships SET role=? WHERE workspace_id=? AND user_id=?",next,ws,target); return memberChange(ws,member(ws,target),changed);});
     }
     @DeleteMapping("/workspaces/{ws}/members/{target}")
     ResponseEntity<?> removeMember(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@PathVariable String target) {
-        String user=user(auth); tx.executeWithoutResult(s->{workspace(ws,true); if(!user.equals(target)) leader(ws,user); else role(ws,user); protectLast(ws,target,null); db.update("DELETE FROM memberships WHERE workspace_id=? AND user_id=?",ws,target);}); return ResponseEntity.noContent().build();
+        String user=user(auth); boundary.commit(ws,()->{workspace(ws,true); if(!user.equals(target)) leader(ws,user); else role(ws,user); protectLast(ws,target,null); db.update("DELETE FROM memberships WHERE workspace_id=? AND user_id=?",ws,target); return memberChange(ws,Boolean.TRUE,true);}); return ResponseEntity.noContent().build();
     }
     @GetMapping("/workspaces/{ws}/members/me/privacy")
     Map<String,Boolean> privacy(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws) {String user=user(auth);role(ws,user);return Map.of("shareTaskTitle",db.queryForObject("SELECT share_task_title FROM memberships WHERE workspace_id=? AND user_id=?",Boolean.class,ws,user));}
     @PatchMapping("/workspaces/{ws}/members/me/privacy")
     Map<String,Boolean> privacyUpdate(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@RequestBody JsonNode input) {
         String user=user(auth);fields(input,Set.of("shareTaskTitle"),Set.of("shareTaskTitle"));if(!input.get("shareTaskTitle").isBoolean())throw bad();
-        return tx.execute(s->{workspace(ws,true);role(ws,user);boolean value=input.get("shareTaskTitle").asBoolean();db.update("UPDATE memberships SET share_task_title=? WHERE workspace_id=? AND user_id=?",value,ws,user);return Map.of("shareTaskTitle",value);});
+        return boundary.commit(ws,()->{workspace(ws,true);role(ws,user);boolean value=input.get("shareTaskTitle").asBoolean(); boolean previous=db.queryForObject("SELECT share_task_title FROM memberships WHERE workspace_id=? AND user_id=?",Boolean.class,ws,user);
+            if(value!=previous) db.update("UPDATE memberships SET share_task_title=? WHERE workspace_id=? AND user_id=?",value,ws,user);return memberChange(ws,Map.of("shareTaskTitle",value),value!=previous);});
     }
     private Snapshot snapshot(String ws,int version,String role) {
         var rows=db.query("SELECT version,config,author_id,created_at FROM config_versions WHERE workspace_id=? AND version=?",(r,n)->{
@@ -170,9 +187,12 @@ public class TeamController {
         String user=user(auth);fields(input,Set.of("baseVersion","config","summary"),Set.of("baseVersion","config","summary"));config(input.get("config"));
         JsonNode base=input.get("baseVersion"); if(!base.isIntegralNumber() || !base.canConvertToInt() || base.asInt()<0) throw bad();
         String summary=string(input,"summary"); if(summary.length()>1000 || PrivacyCheck.check(summary).stream().anyMatch(r->!r.ok())) throw bad();
-        return tx.execute(s->{Workspace w=workspace(ws,true);leader(ws,user);if(base.asInt()!=w.configVersion)throw new Failure(HttpStatus.CONFLICT,"config_conflict",Map.of("current",w.configVersion));
+        return boundary.commit(ws,()->{Workspace w=workspace(ws,true);leader(ws,user);if(base.asInt()!=w.configVersion)throw new Failure(HttpStatus.CONFLICT,"config_conflict",Map.of("current",w.configVersion));
             int version=w.configVersion+1;db.update("INSERT INTO config_versions(workspace_id,version,config,author_id,summary,created_at) VALUES(?,?,?,?,?,UTC_TIMESTAMP(6))",ws,version,json.writeValueAsString(input.get("config")),user,summary);
-            db.update("UPDATE workspaces SET config_version=? WHERE id=?",version,ws);return Map.of("version",version);});
+            db.update("UPDATE workspaces SET config_version=?,state_revision=state_revision+1 WHERE id=?",version,ws);
+            long revision=db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws);
+            ObjectNode changed=json.createObjectNode(); changed.put("t","state.changed"); changed.put("workspaceId",ws); changed.put("stateRevision",Long.toString(revision)); changed.putArray("resources").add("config");
+            return new TeamCommitBoundary.Result<>(Map.of("version",version),new TeamCommitBoundary.Change(revision,null,json.writeValueAsString(changed)));});
     }
     @PutMapping("/workspaces/{ws}/members/me/sync")
     ResponseEntity<?> sync(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@RequestBody JsonNode input) {

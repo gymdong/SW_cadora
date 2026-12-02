@@ -1,6 +1,7 @@
 package com.cadora.server.events;
 
 import com.cadora.server.protocol.TeamEventValidator;
+import com.cadora.server.sync.TeamCommitBoundary;
 import com.cadora.server.rules.PrivacyCheck;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -26,8 +27,12 @@ public final class EventStore {
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private final TeamCommitBoundary boundary;
     public EventStore(JdbcTemplate db, TransactionTemplate transactions, Clock clock) {
-        this.db = db; this.clock = clock;
+        this(db, transactions, clock, new TeamCommitBoundary(transactions.getTransactionManager()));
+    }
+    public EventStore(JdbcTemplate db, TransactionTemplate transactions, Clock clock, TeamCommitBoundary boundary) {
+        this.db = db; this.clock = clock; this.boundary = boundary;
         // A return from publish must mean its own transaction has committed, even inside a caller transaction.
         this.tx = new TransactionTemplate(transactions.getTransactionManager());
         this.tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -51,13 +56,13 @@ public final class EventStore {
         String workspace = event.get("workspaceId").asString();
         // Hash the submitted normalized content, independently of current title-sharing settings.
         byte[] hash = digest(canonical(event));
-        try { return tx.execute(s -> publishLocked(principal, workspace, event, hash)); }
+        try { return boundary.commit(workspace, () -> publishLocked(principal, workspace, event, hash)); }
         catch (DuplicateKeyException race) {
             // Another workspace may have committed the same UUID while this transaction waited.
-            return tx.execute(s -> publishLocked(principal, workspace, event, hash));
+            return boundary.commit(workspace, () -> publishLocked(principal, workspace, event, hash));
         }
     }
-    private Ack publishLocked(String principal, String workspace, ObjectNode event, byte[] hash) {
+    private TeamCommitBoundary.Result<Ack> publishLocked(String principal, String workspace, ObjectNode event, byte[] hash) {
         Workspace ws = lock(workspace);
         boolean shareTitle = authorize(workspace, principal);
         String id = event.get("id").asString();
@@ -65,7 +70,7 @@ public final class EventStore {
         if (!previous.isEmpty()) {
             Dedup old = previous.getFirst();
             if (!old.workspace().equals(workspace) || !old.user().equals(principal) || !MessageDigest.isEqual(old.hash(), hash)) throw new Rejected("event_id_conflict");
-            return new Ack(Long.toString(old.seq()), true);
+            return new TeamCommitBoundary.Result<>(new Ack(Long.toString(old.seq()), true), null);
         }
         long seq = Math.addExact(ws.seq(), 1), revision = Math.addExact(ws.revision(), 1);
         LocalDateTime now = now();
@@ -73,7 +78,11 @@ public final class EventStore {
         db.update("INSERT INTO event_deduplication(event_id,workspace_id,user_id,seq,content_hash,received_at) VALUES(?,?,?,?,?,?)", id, workspace, principal, seq, hash, now);
         db.update("INSERT INTO team_events(workspace_id,seq,state_revision,event,received_at) VALUES(?,?,?,?,?)", workspace, seq, revision, JSON.writeValueAsString(event), now);
         db.update("UPDATE workspaces SET last_event_seq=?,state_revision=? WHERE id=?", seq, revision, workspace);
-        return new Ack(Long.toString(seq), false);
+        ObjectNode message = JSON.createObjectNode();
+        message.put("t", "event"); message.put("seq", Long.toString(seq));
+        message.put("stateRevision", Long.toString(revision)); message.set("event", event);
+        return new TeamCommitBoundary.Result<>(new Ack(Long.toString(seq), false),
+            new TeamCommitBoundary.Change(revision, seq, JSON.writeValueAsString(message)));
     }
     public Replay replay(String principal, String workspace, String afterSeq, int limit) {
         if (afterSeq == null) afterSeq = "0";
