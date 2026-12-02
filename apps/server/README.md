@@ -4,7 +4,7 @@ Java 26, Gradle Wrapper, Spring Boot 4.2.0, MySQL 8.4, Spring Data JPA, Flyway�
 
 ## 실행
 
-저장소 루트에서 환경변수 `DB_PASSWORD`와 `MYSQL_ROOT_PASSWORD`에 서로 다른 개발용 비밀번호를 설정한 뒤 `docker compose up --build`를 실행한다. 서버는 로컬 `127.0.0.1:8080`에 노출되고 DB 데이터는 Docker 볼륨에 유지된다. 비밀번호는 저장소에 커밋하지 않는다. 기존 볼륨의 MySQL 비밀번호는 환경변수만 바꿔도 갱신되지 않는다.
+저장소 루트에서 환경변수 `DB_PASSWORD`와 `MYSQL_ROOT_PASSWORD`에 서로 다른 개발용 비밀번호를 설정한 뒤 `docker compose up --build`를 실행한다. 서버는 로컬 `127.0.0.1:4000`에 노출되고 DB 데이터는 Docker 볼륨에 유지된다. 비밀번호는 저장소에 커밋하지 않는다. 기존 볼륨의 MySQL 비밀번호는 환경변수만 바꿔도 갱신되지 않는다.
 
 서버를 직접 실행하려면 Java 26과 실행 중인 MySQL 8.4가 필요하다. `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`를 설정하고 `apps/server`에서 `./gradlew bootRun`을 실행한다. Windows에서는 `gradlew.bat`을 사용한다. URL의 시간대 설정은 UTC를 유지해야 한다.
 

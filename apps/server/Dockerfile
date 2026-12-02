@@ -11,5 +11,5 @@ WORKDIR /app
 RUN groupadd --system cadora && useradd --system --gid cadora cadora
 COPY --from=build --chown=cadora:cadora /app/build/libs/*.jar app.jar
 USER cadora
-EXPOSE 8080
+EXPOSE 4000
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

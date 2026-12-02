@@ -1,0 +1,38 @@
+import { z } from 'zod';
+
+export const roleSchema = z.enum(['LEADER', 'MEMBER', 'VIEWER']);
+export const workspaceTypeSchema = z.enum(['DEV_TEAM', 'ASSIGNMENT', 'CONTEST', 'CUSTOM']);
+export const userSchema = z.strictObject({ id: z.string().min(1), displayName: z.string(), avatarUrl: z.string().nullable() });
+export const workspaceSchema = z.strictObject({ id: z.string().min(1), name: z.string(), type: workspaceTypeSchema, configVersion: z.number().int().nonnegative(), discordUrl: z.string().nullable() });
+export const agentStatusSchema = z.enum(['working', 'waiting', 'idle', 'done', 'unknown']);
+export const onboardingSchema = z.strictObject({
+  steps: z.array(z.strictObject({ id: z.enum(['clone', 'install', 'secrets', 'services', 'server']), status: z.enum(['pending', 'running', 'done', 'failed', 'skipped']), detail: z.string().optional() })),
+  services: z.array(z.strictObject({ id: z.string(), done: z.boolean() })),
+});
+export const memberSchema = z.strictObject({ userId: z.string().min(1), displayName: z.string(), role: roleSchema, appliedVersion: z.number().int().nonnegative(), onboarding: onboardingSchema.nullable(), online: z.boolean() });
+export type Role = z.infer<typeof roleSchema>;
+export type WorkspaceType = z.infer<typeof workspaceTypeSchema>;
+export type User = z.infer<typeof userSchema>;
+export type Workspace = z.infer<typeof workspaceSchema>;
+export type Member = z.infer<typeof memberSchema>;
+
+const linkSchema = z.strictObject({ id: z.string(), title: z.string(), url: z.string() });
+export const sharedConfigSchema = z.strictObject({
+  repo: z.strictObject({ url: z.string(), baseBranch: z.string() }).nullable(),
+  scripts: z.array(z.strictObject({ id: z.string(), name: z.string(), command: z.string(), autoStart: z.boolean(), requiresApproval: z.boolean(), port: z.number().int().optional(), host: z.string().optional() })),
+  pinnedTabs: z.array(linkSchema), materials: z.array(linkSchema),
+  services: z.array(z.strictObject({ id: z.string(), name: z.string(), url: z.string() })),
+  aiRules: z.strictObject({ path: z.string(), content: z.string() }).nullable(),
+  secrets: z.array(z.strictObject({ name: z.string() })),
+  watch: z.strictObject({ extraIgnore: z.array(z.string()) }),
+});
+export type SharedConfig = z.infer<typeof sharedConfigSchema>;
+export const viewerConfigSchema = sharedConfigSchema.pick({ repo: true, pinnedTabs: true, materials: true, services: true });
+export type ViewerConfig = z.infer<typeof viewerConfigSchema>;
+export const alertSchema = z.strictObject({
+  id: z.string().min(1), workspaceId: z.string().min(1), recipientId: z.string().min(1), key: z.string().min(1),
+  type: z.enum(['db', 'dep', 'env', 'sim']), severity: z.enum(['high', 'medium', 'info']), title: z.string(), fromUserId: z.string().min(1),
+  file: z.string().optional(), branch: z.string().optional(), myRunId: z.string().optional(), otherRunId: z.string().optional(),
+  rule: z.string(), evidence: z.array(z.uuidv4()).min(1), actions: z.array(z.enum(['notify', 'evidence', 'restart', 'peek', 'dismiss'])),
+  status: z.enum(['new', 'dismissed', 'notified', 'handled']), createdAt: z.iso.datetime({ offset: true }),
+});
