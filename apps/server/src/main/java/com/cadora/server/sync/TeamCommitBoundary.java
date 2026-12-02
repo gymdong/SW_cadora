@@ -68,6 +68,13 @@ public final class TeamCommitBoundary {
             return result.value();
         } finally { lock.unlock(); }
     }
+    /** Serializes a final authorization check and delivery against team mutations. */
+    public boolean runAuthorized(String workspace, Supplier<Boolean> authorized, Runnable delivery) {
+        Objects.requireNonNull(workspace); Objects.requireNonNull(authorized); Objects.requireNonNull(delivery);
+        ReentrantLock lock=locks[stripe(workspace)]; lock.lock();
+        try { if(!Boolean.TRUE.equals(authorized.get())) return false; delivery.run(); return true; }
+        finally { lock.unlock(); }
+    }
     /** Delete the team in one transaction, then invalidate all listeners before unlocking. */
     public <T> T deleteTeam(String workspace, Supplier<T> work) {
         Objects.requireNonNull(workspace); Objects.requireNonNull(work);

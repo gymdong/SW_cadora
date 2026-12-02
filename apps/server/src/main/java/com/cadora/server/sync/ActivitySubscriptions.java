@@ -21,6 +21,12 @@ public class ActivitySubscriptions {
         this.boundary=boundary; this.db=db;
         this.tokens=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC());
     }
+    public boolean allowed(String workspace, String accessToken) {
+        try {
+            String principal=tokens.authenticate(accessToken);
+            return db.queryForObject("SELECT COUNT(*) FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=? AND m.role IN ('LEADER','MEMBER')",Integer.class,workspace,principal)>0;
+        } catch (JwtException | IllegalArgumentException e) { return false; }
+    }
     public AutoCloseable subscribe(String workspace, String accessToken, TeamCommitBoundary.Observer observer) {
         final String principal;
         try { principal=tokens.authenticate(accessToken); }
