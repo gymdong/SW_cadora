@@ -15,7 +15,7 @@ public final class ConfigValidator {
         return actual.isEmpty();
     }
     private static boolean strings(JsonNode n, String... names) { for (String key : names) if (n.get(key) == null || !n.get(key).isString()) return false; return true; }
-    private static boolean safeUrl(JsonNode n) { return n != null && n.isString() && n.asString().length() <= 2048 && !java.util.regex.Pattern.compile("[\\x00-\\x20\\x7f]").matcher(n.asString()).find() && !java.util.regex.Pattern.compile("^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*@").matcher(n.asString()).find(); }
+    private static boolean safeUrl(JsonNode n) { return n != null && n.isString() && n.asString().length() <= 2048 && !n.asString().contains("\\") && !java.util.regex.Pattern.compile("[\\x00-\\x20\\x7f]").matcher(n.asString()).find() && !java.util.regex.Pattern.compile("^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*@").matcher(n.asString()).find(); }
     private static boolean repo(JsonNode n) { return n != null && (n.isNull() || (fields(n, Set.of("url", "baseBranch"), Set.of()) && strings(n, "url", "baseBranch") && safeUrl(n.get("url")))); }
     private static boolean links(JsonNode n, boolean service) {
         if (n == null || !n.isArray()) return false;

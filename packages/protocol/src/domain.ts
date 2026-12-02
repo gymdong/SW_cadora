@@ -16,7 +16,7 @@ export type User = z.infer<typeof userSchema>;
 export type Workspace = z.infer<typeof workspaceSchema>;
 export type Member = z.infer<typeof memberSchema>;
 
-export const safeUrlSchema = z.string().max(2048).refine((url) => ![...url].some((char) => char.codePointAt(0)! <= 32 || char.codePointAt(0) === 127) && !/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*@/.test(url));
+export const safeUrlSchema = z.string().max(2048).refine((url) => !url.includes('\\') && ![...url].some((char) => char.codePointAt(0)! <= 32 || char.codePointAt(0) === 127) && !/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*@/.test(url));
 const linkSchema = z.strictObject({ id: z.string(), title: z.string(), url: safeUrlSchema });
 export const sharedConfigSchema = z.strictObject({
   repo: z.strictObject({ url: safeUrlSchema, baseBranch: z.string() }).nullable(),

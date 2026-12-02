@@ -129,5 +129,28 @@
         "extraIgnore": []
       }
     }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": {
+        "url": "https:\\\\alice:secret@example.com/repo",
+        "baseBranch": "main"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [
+        {
+          "name": "DB_PASSWORD"
+        }
+      ],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
   }
 ]
