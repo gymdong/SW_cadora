@@ -10,5 +10,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
+  },
+  "dependencies": {
+    "@cadora/core": "^0.0.0",
+    "zod": "^4.6.7"
   }
 }

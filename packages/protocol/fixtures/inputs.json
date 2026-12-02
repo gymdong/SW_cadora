@@ -1,0 +1,10 @@
+[
+ {"kind":"name","value":"  팀  ","valid":true,"normalized":"팀"},
+ {"kind":"name","value":"　팀 ","valid":true,"normalized":"팀"},
+ {"kind":"name","value":"   ","valid":false},
+ {"kind":"eventLimit","value":"500","valid":true,"normalized":500},
+ {"kind":"eventLimit","value":"501","valid":false},
+ {"kind":"eventLimit","value":"01","valid":true,"normalized":1},
+ {"kind":"eventLimit","value":"1.0","valid":false},
+ {"kind":"configLimit","value":"101","valid":false}
+]

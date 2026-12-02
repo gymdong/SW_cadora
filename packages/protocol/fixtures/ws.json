@@ -1,0 +1,123 @@
+[
+  {
+    "name": "hello",
+    "valid": true,
+    "message": {
+      "t": "hello",
+      "rid": "r1",
+      "client": {
+        "app": "desktop",
+        "version": "0.1.0",
+        "os": "win32"
+      },
+      "workspaces": [
+        {
+          "id": "ws",
+          "afterSeq": "0"
+        }
+      ]
+    }
+  },
+  {
+    "name": "duplicate team",
+    "valid": false,
+    "message": {
+      "t": "hello",
+      "rid": "r1",
+      "client": {
+        "app": "desktop",
+        "version": "0.1.0",
+        "os": "win32"
+      },
+      "workspaces": [
+        {
+          "id": "ws",
+          "afterSeq": "0"
+        },
+        {
+          "id": "ws",
+          "afterSeq": "1"
+        }
+      ]
+    }
+  },
+  {
+    "name": "bad cursor",
+    "valid": false,
+    "message": {
+      "t": "hello",
+      "rid": "r1",
+      "client": {
+        "app": "desktop",
+        "version": "0.1.0",
+        "os": "win32"
+      },
+      "workspaces": [
+        {
+          "id": "ws",
+          "afterSeq": "01"
+        }
+      ]
+    }
+  },
+  {
+    "name": "snapshot subscribe",
+    "valid": true,
+    "message": {
+      "t": "snapshot.subscribe",
+      "rid": "s1",
+      "workspaceId": "ws"
+    }
+  },
+  {
+    "name": "snapshot apply",
+    "valid": true,
+    "message": {
+      "t": "snapshot.apply",
+      "rid": "s2",
+      "workspaceId": "ws",
+      "snapshotToken": "opaque",
+      "snapshotSeq": "1201",
+      "stateRevision": "45"
+    }
+  },
+  {
+    "name": "snapshot missing token",
+    "valid": false,
+    "message": {
+      "t": "snapshot.apply",
+      "rid": "s2",
+      "workspaceId": "ws",
+      "snapshotSeq": "1201",
+      "stateRevision": "45"
+    }
+  },
+  {
+    "name": "ping",
+    "valid": true,
+    "message": {
+      "t": "ping",
+      "rid": "r1"
+    }
+  },
+  {
+    "name": "presence",
+    "valid": true,
+    "message": {
+      "t": "presence.update",
+      "rid": "r1",
+      "workspaceId": "ws",
+      "state": "active"
+    }
+  },
+  {
+    "name": "unknown presence",
+    "valid": false,
+    "message": {
+      "t": "presence.update",
+      "rid": "r1",
+      "workspaceId": "ws",
+      "state": "unknown"
+    }
+  }
+]

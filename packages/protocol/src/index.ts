@@ -11,3 +11,24 @@ export const PROTOCOL_VERSION = 1;
 
 /** 서버 REST·WebSocket 경로 접두사 — API.md §0 Base URL `https://<host>/v1`. */
 export const API_PREFIX = '/v1';
+
+export { apiErrorSchema, seqSchema } from './common';
+export type { ApiError, Seq } from './common';
+export { teamEventSchema } from './events';
+export type { TeamEvent } from './events';
+export { ipcErrorSchema, ipcEnvelopeSchema, unwrapIpcEnvelope } from './ipc';
+export type { IpcError, IpcEnvelope } from './ipc';
+export { ackSchema, helloOkSchema, helloSchema, pingSchema, presenceUpdateSchema, publishSchema, snapshotApplySchema, snapshotReadySchema, snapshotSubscribedSchema, snapshotSubscribeSchema, stateChangedSchema } from './websocket';
+export { agentStatusSchema, memberSchema, onboardingSchema, roleSchema, userSchema, workspaceSchema, workspaceTypeSchema } from './domain';
+export type { Member, Role, User, Workspace, WorkspaceType } from './domain';
+export { sharedConfigSchema, viewerConfigSchema } from './domain';
+export type { SharedConfig, ViewerConfig } from './domain';
+export type { AgentStatus, Alert, CadoraAPI, CadoraEvents, LocalAgentRunInfo, LocalWorkspace, LocalWorkspaceSettings, Me, ProcessInfo, Rect, RunStatus, TabInfo, Tool } from './cadora-api';
+export { alertSchema } from './domain';
+export { configUpdatedSchema, memberUpdatedSchema, presenceSchema, serverErrorSchema, serverEventSchema } from './websocket';
+export { alertCausedSchema, alertMessageSchema, clientWsMessageSchema, pongSchema, serverWsMessageSchema } from './websocket';
+export { configHistoryLimitSchema, eventLimitSchema, taskTitleSchema, workspaceNameSchema } from './inputs';
+export { agentRunInfoSchema, configSnapshotSchema } from './domain';
+export { snapshotSchema } from './snapshot';
+export type { SyncSnapshot } from './snapshot';
+export { alertActionSchema, alertFeedbackSchema, authPendingSchema, authSuccessSchema, deviceCodeSchema, devicePollSchema, inviteRequestSchema, privacySettingSchema, refreshRequestSchema, tokenPairSchema, workspaceCreateSchema, workspaceDetailSchema, workspacePatchSchema } from './rest';

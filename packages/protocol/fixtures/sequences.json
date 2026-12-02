@@ -1,0 +1,12 @@
+[
+ {"value":"0","valid":true},
+ {"value":"1","valid":true},
+ {"value":"9007199254740993","valid":true},
+ {"value":"9223372036854775807","valid":true},
+ {"value":"9223372036854775808","valid":false},
+ {"value":"00","valid":false},
+ {"value":"01","valid":false},
+ {"value":"-1","valid":false},
+ {"value":"1e3","valid":false},
+ {"value":1,"valid":false}
+]
