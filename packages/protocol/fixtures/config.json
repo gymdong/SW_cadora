@@ -152,5 +152,84 @@
         "extraIgnore": []
       }
     }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": null,
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [
+        {
+          "name": "DB_PASSWORD"
+        },
+        {
+          "name": "DB_PASSWORD"
+        }
+      ],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "viewer",
+    "valid": false,
+    "value": {
+      "repo": null,
+      "pinnedTabs": [
+        {
+          "id": "p",
+          "title": "A",
+          "url": "https://a.example"
+        },
+        {
+          "id": "p",
+          "title": "B",
+          "url": "https://b.example"
+        }
+      ],
+      "materials": [],
+      "services": []
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": null,
+      "scripts": [
+        {
+          "id": "s",
+          "name": "a",
+          "command": "x",
+          "autoStart": false,
+          "requiresApproval": true
+        },
+        {
+          "id": "s",
+          "name": "b",
+          "command": "y",
+          "autoStart": false,
+          "requiresApproval": true
+        }
+      ],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [
+        {
+          "name": "DB_PASSWORD"
+        }
+      ],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
   }
 ]

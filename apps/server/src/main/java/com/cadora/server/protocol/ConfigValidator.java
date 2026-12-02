@@ -20,19 +20,22 @@ public final class ConfigValidator {
     private static boolean links(JsonNode n, boolean service) {
         if (n == null || !n.isArray()) return false;
         Set<String> keys = service ? Set.of("id", "name", "url") : Set.of("id", "title", "url");
-        for (JsonNode item : n) if (!fields(item, keys, Set.of()) || !(service ? strings(item, "id", "name", "url") : strings(item, "id", "title", "url")) || !safeUrl(item.get("url"))) return false;
+        Set<String> ids = new HashSet<>();
+        for (JsonNode item : n) if (!fields(item, keys, Set.of()) || !(service ? strings(item, "id", "name", "url") : strings(item, "id", "title", "url")) || !safeUrl(item.get("url")) || !ids.add(item.get("id").asString())) return false;
         return true;
     }
     private static boolean common(JsonNode n) { return repo(n.get("repo")) && links(n.get("pinnedTabs"), false) && links(n.get("materials"), false) && links(n.get("services"), true); }
     public static boolean viewer(JsonNode n) { return fields(n, Set.of("repo", "pinnedTabs", "materials", "services"), Set.of()) && common(n); }
     public static boolean shared(JsonNode n) {
         if (!fields(n, Set.of("repo", "scripts", "pinnedTabs", "materials", "services", "aiRules", "secrets", "watch"), Set.of()) || !common(n) || !n.get("scripts").isArray() || !n.get("secrets").isArray()) return false;
+        Set<String> scriptIds = new HashSet<>();
         for (JsonNode script : n.get("scripts")) {
-            if (!fields(script, Set.of("id", "name", "command", "autoStart", "requiresApproval"), Set.of("port", "host")) || !strings(script, "id", "name", "command") || !script.get("autoStart").isBoolean() || !script.get("requiresApproval").isBoolean() || (script.has("host") && !script.get("host").isString()) || (script.has("port") && !integer(script.get("port")))) return false;
+            if (!fields(script, Set.of("id", "name", "command", "autoStart", "requiresApproval"), Set.of("port", "host")) || !strings(script, "id", "name", "command") || !scriptIds.add(script.get("id").asString()) || !script.get("autoStart").isBoolean() || !script.get("requiresApproval").isBoolean() || (script.has("host") && !script.get("host").isString()) || (script.has("port") && !integer(script.get("port")))) return false;
         }
         JsonNode ai = n.get("aiRules");
         if (!(ai.isNull() || (fields(ai, Set.of("path", "content"), Set.of()) && strings(ai, "path", "content")))) return false;
-        for (JsonNode secret : n.get("secrets")) if (!fields(secret, Set.of("name"), Set.of()) || !strings(secret, "name")) return false;
+        Set<String> secretNames = new HashSet<>();
+        for (JsonNode secret : n.get("secrets")) if (!fields(secret, Set.of("name"), Set.of()) || !strings(secret, "name") || !secretNames.add(secret.get("name").asString())) return false;
         JsonNode watch = n.get("watch");
         if (!fields(watch, Set.of("extraIgnore"), Set.of()) || !watch.get("extraIgnore").isArray()) return false;
         for (JsonNode item : watch.get("extraIgnore")) if (!item.isString()) return false;

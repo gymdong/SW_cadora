@@ -18,13 +18,14 @@ export type Member = z.infer<typeof memberSchema>;
 
 export const safeUrlSchema = z.string().max(2048).refine((url) => !url.includes('\\') && ![...url].some((char) => char.codePointAt(0)! <= 32 || char.codePointAt(0) === 127) && !/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*@/.test(url));
 const linkSchema = z.strictObject({ id: z.string(), title: z.string(), url: safeUrlSchema });
+const uniqueBy = <T>(items: T[], key: (item: T) => string) => new Set(items.map(key)).size === items.length;
 export const sharedConfigSchema = z.strictObject({
   repo: z.strictObject({ url: safeUrlSchema, baseBranch: z.string() }).nullable(),
-  scripts: z.array(z.strictObject({ id: z.string(), name: z.string(), command: z.string(), autoStart: z.boolean(), requiresApproval: z.boolean(), port: z.number().int().optional(), host: z.string().optional() })),
-  pinnedTabs: z.array(linkSchema), materials: z.array(linkSchema),
-  services: z.array(z.strictObject({ id: z.string(), name: z.string(), url: safeUrlSchema })),
+  scripts: z.array(z.strictObject({ id: z.string(), name: z.string(), command: z.string(), autoStart: z.boolean(), requiresApproval: z.boolean(), port: z.number().int().optional(), host: z.string().optional() })).refine((items) => uniqueBy(items, (item) => item.id)),
+  pinnedTabs: z.array(linkSchema).refine((items) => uniqueBy(items, (item) => item.id)), materials: z.array(linkSchema).refine((items) => uniqueBy(items, (item) => item.id)),
+  services: z.array(z.strictObject({ id: z.string(), name: z.string(), url: safeUrlSchema })).refine((items) => uniqueBy(items, (item) => item.id)),
   aiRules: z.strictObject({ path: z.string(), content: z.string() }).nullable(),
-  secrets: z.array(z.strictObject({ name: z.string() })),
+  secrets: z.array(z.strictObject({ name: z.string() })).refine((items) => uniqueBy(items, (item) => item.name)),
   watch: z.strictObject({ extraIgnore: z.array(z.string()) }),
 });
 export type SharedConfig = z.infer<typeof sharedConfigSchema>;
