@@ -120,6 +120,37 @@ class TeamEventBoundaryIntegrationTest {
             db.update("DELETE FROM users WHERE id=?",joining);
         }
     }
+    @Test void patchSerializesWithTeamChangesAndRejectsUnauthorizedWrites() throws Exception {
+        String outsider=UUID.randomUUID().toString();
+        db.update("INSERT INTO users(id,display_name,created_at) VALUES(?,?,UTC_TIMESTAMP(6))",outsider,"outsider");
+        String outsiderAuth="Bearer " + new TokenService(KEY.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(outsider);
+        var patch=json.readTree("{\"name\":\"renamed\",\"discordUrl\":\"https://example.test\"}");
+        var changes=Collections.synchronizedList(new ArrayList<TeamCommitBoundary.Change>());
+        try (var sub=boundary.subscribe(ws,new TeamCommitBoundary.Observer() {
+            public void committed(TeamCommitBoundary.Change c) { changes.add(c); }
+            public void failed() { throw new AssertionError("delivery failed"); }
+        }); var pool=Executors.newFixedThreadPool(2)) {
+            assertThatThrownBy(() -> teams.patch(outsiderAuth,ws,patch)).isInstanceOf(TeamController.Failure.class);
+            assertThat(db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws)).isZero();
+            var gate=new CountDownLatch(1);
+            var a=pool.submit(() -> { gate.await(); return teams.patch(authorization,ws,patch); });
+            var b=pool.submit(() -> { gate.await(); return teams.privacyUpdate(authorization,ws,json.readTree("{\"shareTaskTitle\":true}")); });
+            gate.countDown(); assertThat(a.get(15,TimeUnit.SECONDS).name()).isEqualTo("renamed"); b.get(15,TimeUnit.SECONDS);
+            assertThat(db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws)).isEqualTo(2L);
+            assertThat(changes).hasSize(1);
+            assertThat(changes.getFirst().revision()).isIn(1L,2L);
+            teams.patch(authorization,ws,patch);
+            assertThat(db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws)).isEqualTo(2L);
+            assertThatThrownBy(() -> teams.patch(authorization,ws,json.readTree("{\"name\":\"bad\",\"discordUrl\":\"https://user:pass@example.test\"}"))).isInstanceOf(TeamController.Failure.class);
+            assertThat(db.queryForObject("SELECT name FROM workspaces WHERE id=?",String.class,ws)).isEqualTo("renamed");
+            assertThat(db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws)).isEqualTo(2L);
+            db.update("UPDATE workspaces SET state_revision=? WHERE id=?",Long.MAX_VALUE,ws);
+            assertThatThrownBy(() -> teams.patch(authorization,ws,json.readTree("{\"name\":\"rollback\"}"))).isInstanceOf(RuntimeException.class);
+            assertThat(db.queryForObject("SELECT name FROM workspaces WHERE id=?",String.class,ws)).isEqualTo("renamed");
+            assertThat(changes).hasSize(1);
+        } finally { db.update("DELETE FROM users WHERE id=?",outsider); }
+    }
+
     private boolean roleAllowed(String id) {
         // The registration transaction holds this row lock until the observer is installed.
         db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws);

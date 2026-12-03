@@ -120,7 +120,14 @@ public class TeamController {
         if(input.has("discordUrl") && !(input.get("discordUrl").isNull() || input.get("discordUrl").isString())) throw bad();
         String url=input.has("discordUrl")&&!input.get("discordUrl").isNull()?input.get("discordUrl").asString():null;
         if(url!=null && !ConfigValidator.safeUrl(input.get("discordUrl"))) throw bad();
-        return tx.execute(s->{workspace(ws,true); leader(ws,user); if(name!=null) db.update("UPDATE workspaces SET name=? WHERE id=?",name,ws); if(input.has("discordUrl")) db.update("UPDATE workspaces SET discord_url=? WHERE id=?",url,ws); return workspace(ws,false);});
+        return boundary.commit(ws,()->{Workspace before=workspace(ws,true); leader(ws,user);
+            boolean changed=(name!=null && !name.equals(before.name())) || (input.has("discordUrl") && !Objects.equals(url,before.discordUrl()));
+            if(changed) {
+                if(name!=null) db.update("UPDATE workspaces SET name=? WHERE id=?",name,ws);
+                if(input.has("discordUrl")) db.update("UPDATE workspaces SET discord_url=? WHERE id=?",url,ws);
+                db.update("UPDATE workspaces SET state_revision=state_revision+1 WHERE id=?",ws);
+            }
+            return new TeamCommitBoundary.Result<>(workspace(ws,false),null);});
     }
     @DeleteMapping("/workspaces/{ws}")
     ResponseEntity<?> delete(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws) {
