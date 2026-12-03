@@ -121,7 +121,7 @@ npm run dev
 
 ### npm 스크립트 규약
 
-CI/CD는 아래 스크립트 이름을 기준으로 동작합니다. 스크립트가 없으면 해당 단계는 건너뜁니다.
+CI/CD는 아래 스크립트 이름을 기준으로 동작합니다. 스크립트가 없거나 실패하면 CI가 실패합니다.
 
 | 스크립트 | 용도 | 사용처 |
 |---|---|---|
@@ -131,7 +131,7 @@ CI/CD는 아래 스크립트 이름을 기준으로 동작합니다. 스크립�
 | `build` | 앱 번들 빌드 | CI |
 | `dist` | electron-builder 패키징, 결과물은 `release/` | CD |
 
-electron-builder 설정에 `directories.output: "release"`를 지정하세요.
+설치 파일은 저장소 루트 `release/`에 만듭니다(`apps/desktop/electron-builder.yml`의 `directories.output: ../../release`).
 
 ## 협업 규칙
 
@@ -178,7 +178,7 @@ release: v0.1.0                      # dev → main
 
 1. 변경 전에 사용자에게 **변경 사항, 변경할 문서, 관련 이슈 번호, 변경 전 내용과 변경 후 내용**을 알리고 승인을 받습니다. 관련 이슈가 없으면 없다고 명시합니다.
 2. 승인을 받으면 `docs/API.md`, `docs/ARCHITECTURE.md`, `docs/ERD.md`, `docs/PRD.md` 등 해당 기준 문서에 변경 내용을 바로 반영합니다.
-3. 기존 요구사항이나 계획이 바뀐 경우에만 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)에 변경 내용과 관련 팀원과 협의한 이유·영향을 기록합니다. 요구사항이나 계획을 바꾸지 않는 문서 표현 수정이나 상세화는 기록하지 않습니다.
+3. 기존 요구사항 또는 GitHub 이슈의 내용·상태·담당자가 실제로 변경된 경우에만 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)에 기록합니다. 요구사항과 이슈가 각각 변경됐는지, 관련 문서와 이슈에 실제 반영됐는지를 명시하고 이유·영향을 함께 적습니다. 반영하지 못한 항목은 미반영 상태와 이유를 기록합니다. 요구사항·이슈를 바꾸지 않는 문서 표현 수정이나 상세화는 기록하지 않습니다.
 
 기존 요구사항이나 문서 내용을 변경하지 않는 **새로운 내용의 추가**는 위 절차에 따른 사전 승인이 필요하지 않습니다. 추가 내용이 기존 내용과 충돌하거나 기존 의미를 바꾸면 기존 내용의 변경으로 취급합니다. 구현에 영향을 주는 변경은 관련 팀원과 조율합니다.
 
@@ -190,7 +190,7 @@ release: v0.1.0                      # dev → main
 | [`pr-lint.yml`](.github/workflows/pr-lint.yml) | PR 생성·수정 | PR 제목 Conventional Commits 검사(`pr-title`), `main` PR 출처 검사(`source-branch`) |
 | [`auto-merge.yml`](.github/workflows/auto-merge.yml) | `dev` PR 생성·Draft 전환 | Draft가 아닌 PR에 auto-merge(squash) 활성화, Draft 전환 시 해제. Dependabot은 patch/minor만 |
 | [`discord-notify.yml`](.github/workflows/discord-notify.yml) | PR 열림·머지·닫힘, CI 실패 | Discord 채널로 알림 (`DISCORD_WEBHOOK_URL` 필요) |
-| [`cd.yml`](.github/workflows/cd.yml) | `main` push, `v*` 태그 | Windows 설치 파일 빌드 → Actions artifact 업로드. 태그면 GitHub Release(draft) 생성 |
+| [`cd.yml`](.github/workflows/cd.yml) | `main` push, `v*` 태그, 수동 실행(`workflow_dispatch`) | Windows 설치 파일 빌드 → Actions artifact 업로드. 태그면 GitHub Release(draft) 생성 |
 
 > 자동 머지는 `GITHUB_TOKEN`으로 이루어져 `dev` push CI와 "머지됨" Discord 알림을 트리거하지 않습니다. `main` 병합은 사람이 하므로 CD·알림이 정상 동작합니다.
 
