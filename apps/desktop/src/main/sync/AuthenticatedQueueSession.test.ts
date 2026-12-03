@@ -64,7 +64,16 @@ describe.skipIf(process.env['CADORA_SYNC_INTEGRATION'] !== 'true')('actual authe
   it('rejects an invalid access token without opening a queue session', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cadora-session-')); dirs.push(dir);
     const controller = new AbortController();
-    await expect(AuthenticatedQueueSession.connect({ origin, accessToken: 'invalid', workspaces: [], queue: new OfflineQueue(join(dir, 'queue.json')), trustedTime: () => null, signal: controller.signal, onMessage: () => {}, onClosed: () => {} })).rejects.toThrow('sync_unavailable');
+    await expect(AuthenticatedQueueSession.connect({ origin, accessToken: 'invalid', workspaces: [], queue: new OfflineQueue(join(dir, 'queue.json')), trustedTime: () => null, signal: controller.signal, onMessage: () => {}, onClosed: () => {} })).rejects.toThrow('sync_unauthenticated');
+  });
+
+  it('does not return a live session if logout happens during hello', async () => {
+    const login = await fetch(`${origin}/v1/auth/dev-login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: 'abort-test' }) });
+    const auth = await login.json() as { accessToken: string };
+    const dir = mkdtempSync(join(tmpdir(), 'cadora-session-')); dirs.push(dir);
+    const controller = new AbortController(); let closed = 0;
+    await expect(AuthenticatedQueueSession.connect({ origin, accessToken: auth.accessToken, workspaces: [], queue: new OfflineQueue(join(dir, 'queue.json')), trustedTime: () => null, signal: controller.signal, onMessage: () => controller.abort(), onClosed: () => { closed++; } })).rejects.toThrow('sync_unavailable');
+    expect(closed).toBe(1);
   });
 
   it('does not send another account queue or send when time is uncertain', async () => {

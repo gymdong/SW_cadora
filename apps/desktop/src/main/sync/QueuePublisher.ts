@@ -82,6 +82,14 @@ export class QueuePublisher {
     this.queue.suspendPermission(this.accountId, teamId);
   }
 
+  /** Called only after snapshot.ready has completed for this authenticated team. */
+  activateTeam(teamId: string): void {
+    if (!this.active || !teamId) return;
+    this.teams.add(teamId);
+    this.stopped.delete(teamId);
+    this.pump(teamId);
+  }
+
   close(): void {
     this.active = false;
     this.flights.clear();
