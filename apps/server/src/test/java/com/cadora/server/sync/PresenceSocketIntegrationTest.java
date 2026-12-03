@@ -141,6 +141,55 @@ class PresenceSocketIntegrationTest {
     }
 
 
+    private void changeRole(String role) {
+        boundary.commit(ws,() -> {
+            db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws);
+            db.update("UPDATE memberships SET role=? WHERE workspace_id=? AND user_id=?",role,ws,user);
+            db.update("UPDATE workspaces SET state_revision=state_revision+1 WHERE id=?",ws);
+            long revision=db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws);
+            return new TeamCommitBoundary.Result<>(true,new TeamCommitBoundary.Change(revision,null,"{\"t\":\"state.changed\",\"workspaceId\":\""+ws+"\",\"stateRevision\":\""+revision+"\",\"resources\":[\"members\"]}"));
+        });
+    }
+    private String hello() { return "{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"0\"}]}"; }
+
+    @Test void promotionInvalidatesViewerSubscriptionAndReconnectGetsActivity() throws Exception {
+        db.update("UPDATE memberships SET role=? WHERE workspace_id=? AND user_id=?","VIEWER",ws,user);
+        String access=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user);
+        var listener=new Listener(); var socket=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),listener).join();
+        try {
+            socket.sendText(hello(),true).join(); assertThat(json.readTree(message(listener)).get("subscriptions").get(0).get("status").asString()).isEqualTo("subscribed");
+            changeRole("MEMBER"); assertThat(json.readTree(message(listener)).get("code").asString()).isEqualTo("forbidden");
+            socket.sendText("{\"t\":\"presence.update\",\"rid\":\"p\",\"workspaceId\":\""+ws+"\",\"state\":\"active\"}",true).join();
+            assertThat(json.readTree(message(listener)).get("code").asString()).isEqualTo("forbidden");
+        } finally { socket.sendClose(1000,"done").join(); }
+        var again=new Listener(); var fresh=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),again).join();
+        try {
+            fresh.sendText(hello(),true).join(); assertThat(json.readTree(message(again)).get("subscriptions").get(0).get("status").asString()).isEqualTo("subscribed");
+            fresh.sendText("{\"t\":\"presence.update\",\"rid\":\"p\",\"workspaceId\":\""+ws+"\",\"state\":\"active\"}",true).join();
+            assertThat(json.readTree(message(again)).get("state").asString()).isEqualTo("active");
+        } finally { fresh.sendClose(1000,"done").join(); }
+    }
+
+    @Test void promotionBeforeRegistrationSelectsCurrentRole() throws Exception {
+        db.update("UPDATE memberships SET role=? WHERE workspace_id=? AND user_id=?","VIEWER",ws,user);
+        String access=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user);
+        var listener=new Listener(); var socket=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),listener).join();
+        var entered=new CountDownLatch(1); var release=new CountDownLatch(1);
+        try(var pool=Executors.newSingleThreadExecutor()) {
+            var promotion=pool.submit(() -> boundary.commit(ws,() -> {
+                db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws); entered.countDown();
+                try { if(!release.await(10,TimeUnit.SECONDS)) throw new IllegalStateException("timeout"); } catch(InterruptedException e) { throw new IllegalStateException(e); }
+                db.update("UPDATE memberships SET role=? WHERE workspace_id=? AND user_id=?","MEMBER",ws,user);
+                return new TeamCommitBoundary.Result<>(true,null);
+            }));
+            assertThat(entered.await(10,TimeUnit.SECONDS)).isTrue(); socket.sendText(hello(),true).join();
+            release.countDown(); promotion.get(10,TimeUnit.SECONDS);
+            assertThat(json.readTree(message(listener)).get("subscriptions").get(0).get("status").asString()).isEqualTo("subscribed");
+            socket.sendText("{\"t\":\"presence.update\",\"rid\":\"p\",\"workspaceId\":\""+ws+"\",\"state\":\"active\"}",true).join();
+            assertThat(json.readTree(message(listener)).get("state").asString()).isEqualTo("active");
+        } finally { release.countDown(); socket.sendClose(1000,"done").join(); }
+    }
+
     @Test
     @EnabledIfEnvironmentVariable(named="CADORA_MYSQL_OUTAGE_TEST",matches="true")
     void databaseOutageDefersDisconnectAndFailsClosedUntilReconciled() throws Exception {

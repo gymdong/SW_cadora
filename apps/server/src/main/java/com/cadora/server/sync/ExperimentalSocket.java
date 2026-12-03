@@ -198,7 +198,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
             connection.enqueue(() -> {
                 try {
                     synchronized(this) { if(closed) return; }
-                    boolean sent=connection.sendAuthorized(workspace,() -> viewer?subscriptions.configAllowed(workspace,connection.token):subscriptions.allowed(workspace,connection.token),() -> {
+                    boolean sent=connection.sendAuthorized(workspace,() -> viewer?subscriptions.viewerAllowed(workspace,connection.token):subscriptions.allowed(workspace,connection.token),() -> {
                         if(!viewer) return change.liveMessage()!=null?change.liveMessage():change.message();
                         Integer version=db.queryForObject("SELECT config_version FROM workspaces WHERE id=?",Integer.class,workspace);
                         ObjectNode update=json.createObjectNode(); update.put("t","config.updated"); update.put("workspaceId",workspace); update.put("version",version); return json.writeValueAsString(update);
@@ -259,13 +259,11 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                     String ws=item.get("id").asString(),cursor=item.get("afterSeq").asString(),status="subscribed";
                     Sub sub=new Sub(c,ws,Long.parseLong(cursor));
                     try {
-                        var roles=db.query("SELECT role FROM memberships WHERE workspace_id=? AND user_id=?",(r,n)->r.getString(1),ws,c.principal);
-                        sub.viewer=!roles.isEmpty() && roles.getFirst().equals("VIEWER");
                         TeamCommitBoundary.Observer observer=new TeamCommitBoundary.Observer() {
                             public void committed(TeamCommitBoundary.Change change) { sub.receive(change); }
                             public void failed() { c.enqueue(() -> { sub.close(); synchronized(c) { c.removePresence(ws); } error(c,"forbidden",null,ws); }); }
                         };
-                        AutoCloseable handle=sub.viewer?subscriptions.subscribeConfig(ws,c.token,observer):subscriptions.subscribe(ws,c.token,observer);
+                        AutoCloseable handle=subscriptions.subscribeForRole(ws,c.token,viewer -> sub.viewer=viewer,observer);
                         if(!sub.install(handle)) throw new SecurityException("forbidden");
                         c.teams.put(ws,sub); synchronized(sub) { if(sub.closed) c.teams.remove(ws,sub); }
                         histories.put(sub,sub.viewer?List.of():events.replay(c.principal,ws,cursor,500).events());
