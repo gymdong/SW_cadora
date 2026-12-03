@@ -23,6 +23,7 @@ class PresenceSocketIntegrationTest {
     @Autowired JdbcTemplate db;
     @Autowired TeamCommitBoundary boundary;
     @Autowired PresenceRegistry presence;
+    @Autowired ExperimentalSocket endpoint;
     final String user=UUID.randomUUID().toString(),ws=UUID.randomUUID().toString();
     final HttpClient http=HttpClient.newHttpClient(); final JsonMapper json=new JsonMapper();
     final String key="test-only-signing-key-at-least-32-bytes";
@@ -185,6 +186,25 @@ class PresenceSocketIntegrationTest {
             socket.sendText("{\"t\":\"snapshot.apply\",\"rid\":\"a\",\"workspaceId\":\""+ws+"\",\"snapshotToken\":\""+token+"\",\"snapshotSeq\":\"5\",\"stateRevision\":\""+revision+"\"}",true).join();
             if(revision.equals("0")) { var notice=json.readTree(message(listener)); assertThat(notice.get("t").asString()).isEqualTo("state.changed"); assertThat(notice.get("resources").get(0).asString()).isEqualTo("members"); }
             assertThat(json.readTree(message(listener)).get("t").asString()).isEqualTo("snapshot.ready");
+        } finally { socket.sendClose(1000,"done").join(); }
+    }
+
+
+    @Test void closingOnlyTeamSubscriptionClearsPresenceOnOpenConnection() throws Exception {
+        String access=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user);
+        var listener=new Listener(); var socket=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),listener).join();
+        try {
+            String hello="{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"0\"}]}";
+            socket.sendText(hello,true).join(); message(listener);
+            socket.sendText("{\"t\":\"presence.update\",\"rid\":\"p\",\"workspaceId\":\""+ws+"\",\"state\":\"active\"}",true).join(); message(listener); assertThat(presence.online(ws,user)).isTrue();
+            var connectionsField=ExperimentalSocket.class.getDeclaredField("connections"); connectionsField.setAccessible(true);
+            var connections=(java.util.Map<?,?>)connectionsField.get(endpoint); Object connection=null;
+            for(Object candidate:connections.values()) { var principal=candidate.getClass().getDeclaredField("principal"); principal.setAccessible(true); if(user.equals(principal.get(candidate))) { connection=candidate; break; } }
+            assertThat(connection).isNotNull(); var teamsField=connection.getClass().getDeclaredField("teams"); teamsField.setAccessible(true);
+            Object subscription=((java.util.Map<?,?>)teamsField.get(connection)).get(ws); assertThat(subscription).isNotNull();
+            var close=subscription.getClass().getDeclaredMethod("close"); close.setAccessible(true); close.invoke(subscription);
+            assertThat(presence.online(ws,user)).isFalse();
+            socket.sendText("{\"t\":\"ping\",\"rid\":\"p\"}",true).join(); assertThat(json.readTree(message(listener)).get("t").asString()).isEqualTo("pong");
         } finally { socket.sendClose(1000,"done").join(); }
     }
 

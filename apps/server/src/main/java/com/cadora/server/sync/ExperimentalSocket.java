@@ -165,7 +165,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
         void receive(TeamCommitBoundary.Change change) {
             if(change.recipientId()!=null && !change.recipientId().equals(connection.principal)) return;
             var result=buffer.append(new SnapshotBuffer.Change(change.revision(),change.eventSeq(),change.message()));
-            if(result==SnapshotBuffer.Append.OVERFLOW) { connection.enqueue(() -> { error(connection,"resync_required",rid,workspace); close(); }); }
+            if(result==SnapshotBuffer.Append.OVERFLOW) { connection.enqueue(() -> { close(); error(connection,"resync_required",rid,workspace); }); }
             else if(result==SnapshotBuffer.Append.LIVE) connection.enqueue(() -> { if(!connection.sendAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),change::message)) close(); });
         }
         void close() { AutoCloseable handle; ScheduledFuture<?> timer; synchronized(this) { if(closed) return; closed=true; buffer.invalidate(); handle=registration; registration=null; timer=expiry; expiry=null; }
@@ -180,7 +180,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
             if(closed || (change.recipientId()!=null && !change.recipientId().equals(connection.principal))) return;
             if(change.eventSeq()!=null && change.message().contains("\"type\":\"agent_run\"")) connection.enqueue(connection::checkConflicts);
             if(replaying) {
-                if(pending.size()>=500) { closed=true; pending.clear(); connection.enqueue(() -> { error(connection,"resync_required",null,workspace); close(); }); }
+                if(pending.size()>=500) { closed=true; pending.clear(); connection.enqueue(() -> { close(); error(connection,"resync_required",null,workspace); }); }
                 else pending.add(change);
             } else deliver(change);
         }
@@ -193,7 +193,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                 if(change.eventSeq()!=null && change.eventSeq()<=last) return;
                 if(change.eventSeq()!=null) last=change.eventSeq();
             }
-            if(queued>=500) { closed=true; pending.clear(); connection.enqueue(() -> { error(connection,"resync_required",null,workspace); close(); }); return; }
+            if(queued>=500) { closed=true; pending.clear(); connection.enqueue(() -> { close(); error(connection,"resync_required",null,workspace); }); return; }
             queued++;
             connection.enqueue(() -> {
                 try {
@@ -230,7 +230,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
             } catch(EventStore.Rejected e) { error(connection,e.code,null,workspace); close(); }
         }
         void close() { AutoCloseable toClose; synchronized(this) { closed=true; pending.clear(); toClose=registration; registration=null; }
-            if(toClose!=null) { try { toClose.close(); } catch(Exception ignored) {} } connection.teams.remove(workspace,this); }
+            if(toClose!=null) { try { toClose.close(); } catch(Exception ignored) {} } boolean removed=connection.teams.remove(workspace,this); if(removed) synchronized(connection) { if(!connection.recoveries.containsKey(workspace)) connection.removePresence(workspace); } }
     }
     private void error(Connection c,String code,String rid,String workspace) {
         ObjectNode e=json.createObjectNode(); e.put("t","error"); e.put("code",code); e.put("message",code); if(rid!=null)e.put("rid",rid); if(workspace!=null)e.put("workspaceId",workspace); c.send(json.writeValueAsString(e));
