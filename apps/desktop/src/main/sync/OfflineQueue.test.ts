@@ -45,6 +45,7 @@ describe('OfflineQueue', () => {
     expect(() => queue.enqueue({ ...event(a), prompt: 'secret' }, 1)).toThrow();
     expect(() => readFileSync(file)).toThrow();
     queue.enqueue(event(a), 1);
+    expect(() => queue.enqueue(event(a.toUpperCase()), 2)).toThrow('duplicate_event_id');
     expect(() => queue.enqueue(event(a, 'bob'), 2)).toThrow('duplicate_event_id');
     expect(readFileSync(file, 'utf8')).not.toContain('secret');
     expect(queue.deleteHeld('alice', 'team', a)).toBe(false);

@@ -31,8 +31,8 @@ export class OfflineQueue {
     for (const entry of s.entries) {
       if (!entry || !teamEventSchema.safeParse(entry.event).success || privacyCheck(entry.event).some(item => !item.ok) ||
         !(entry.createdAt === null || Number.isSafeInteger(entry.createdAt) && entry.createdAt >= 0) ||
-        ![null, 'clock_uncertain', 'expired', 'rejected'].includes(entry.hold) || ids.has(entry.event.id)) throw new Error('invalid queue');
-      ids.add(entry.event.id);
+        ![null, 'clock_uncertain', 'expired', 'rejected'].includes(entry.hold) || ids.has(entry.event.id.toLowerCase())) throw new Error('invalid queue');
+      ids.add(entry.event.id.toLowerCase());
     }
     return s;
   }
@@ -59,7 +59,7 @@ export class OfflineQueue {
   enqueue(input: unknown, trustedTime: number | null): void {
     if (privacyCheck(input).some(item => !item.ok)) throw new Error('privacy_violation');
     const event = teamEventSchema.parse(input);
-    const existing = this.state.entries.find(entry => entry.event.id === event.id);
+    const existing = this.state.entries.find(entry => entry.event.id.toLowerCase() === event.id.toLowerCase());
     if (existing) throw new Error('duplicate_event_id');
     const next = structuredClone(this.state);
     const valid = this.time(next, trustedTime);
