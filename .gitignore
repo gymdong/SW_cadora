@@ -24,3 +24,7 @@ Thumbs.db
 
 # local agent state
 .omc/
+
+# Gradle
+.gradle/
+build/

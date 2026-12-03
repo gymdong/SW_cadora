@@ -1,0 +1,210 @@
+[
+  {
+    "name": "valid activity",
+    "valid": true,
+    "event": {
+      "id": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-11-23T05:10:00Z",
+      "type": "agent_activity",
+      "agentRunId": "1f9a0c2e-1234-4123-8123-123456789abc",
+      "activity": "turn_end"
+    }
+  },
+  {
+    "name": "unexpected prompt",
+    "valid": false,
+    "event": {
+      "id": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-11-23T05:10:00Z",
+      "type": "agent_activity",
+      "agentRunId": "1f9a0c2e-1234-4123-8123-123456789abc",
+      "activity": "turn_end",
+      "prompt": "private"
+    }
+  },
+  {
+    "name": "invalid uuid",
+    "valid": false,
+    "event": {
+      "id": "bad",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-11-23T05:10:00Z",
+      "type": "agent_activity",
+      "agentRunId": "1f9a0c2e-1234-4123-8123-123456789abc",
+      "activity": "turn_end"
+    }
+  },
+  {
+    "name": "invalid status",
+    "valid": false,
+    "event": {
+      "id": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-11-23T05:10:00Z",
+      "type": "agent_status",
+      "agentRunId": "1f9a0c2e-1234-4123-8123-123456789abc",
+      "status": "busy",
+      "source": "hook"
+    }
+  },
+  {
+    "name": "valid file",
+    "valid": true,
+    "event": {
+      "id": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-11-23T05:10:00Z",
+      "type": "file_change",
+      "agentRunId": null,
+      "tool": null,
+      "taskTitle": null,
+      "branch": "a",
+      "relativePath": "src/a.ts",
+      "changeType": "modified",
+      "category": "code",
+      "source": "watcher"
+    }
+  },
+  {
+    "name": "outside path",
+    "valid": false,
+    "event": {
+      "id": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-11-23T05:10:00Z",
+      "type": "file_change",
+      "agentRunId": null,
+      "tool": null,
+      "taskTitle": null,
+      "branch": "a",
+      "relativePath": "../secret",
+      "changeType": "modified",
+      "category": "code",
+      "source": "watcher"
+    }
+  },
+  {
+    "name": "sensitive file",
+    "valid": false,
+    "event": {
+      "id": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-11-23T05:10:00Z",
+      "type": "file_change",
+      "agentRunId": null,
+      "tool": null,
+      "taskTitle": null,
+      "branch": "a",
+      "relativePath": ".ENV",
+      "changeType": "modified",
+      "category": "code",
+      "source": "watcher"
+    }
+  },
+  {
+    "name": "incorrect category",
+    "valid": false,
+    "event": {
+      "id": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-11-23T05:10:00Z",
+      "type": "file_change",
+      "agentRunId": null,
+      "tool": null,
+      "taskTitle": null,
+      "branch": "a",
+      "relativePath": "schema.prisma",
+      "changeType": "modified",
+      "category": "code",
+      "source": "watcher"
+    }
+  },
+  {
+    "name": "long fractional precision",
+    "valid": true,
+    "event": {
+      "id": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-01-01T00:00:00.1234567890Z",
+      "type": "agent_activity",
+      "agentRunId": "1f9a0c2e-1234-4123-8123-123456789abc",
+      "activity": "turn_end"
+    }
+  },
+  {
+    "name": "large valid offset",
+    "valid": true,
+    "event": {
+      "id": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-01-01T00:00:00+18:30",
+      "type": "agent_activity",
+      "agentRunId": "1f9a0c2e-1234-4123-8123-123456789abc",
+      "activity": "turn_end"
+    }
+  },
+  {
+    "name": "invalid date",
+    "valid": false,
+    "event": {
+      "id": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-02-30T09:00:00Z",
+      "type": "agent_activity",
+      "agentRunId": "1f9a0c2e-1234-4123-8123-123456789abc",
+      "activity": "turn_end"
+    }
+  },
+  {
+    "name": "missing seconds",
+    "valid": false,
+    "event": {
+      "id": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-01-01T00:00Z",
+      "type": "agent_activity",
+      "agentRunId": "1f9a0c2e-1234-4123-8123-123456789abc",
+      "activity": "turn_end"
+    }
+  },
+  {
+    "name": "invalid offset",
+    "valid": false,
+    "event": {
+      "id": "6c1e4f7a-2b0d-4d8e-9a51-0f3b2c7d9e10",
+      "v": 1,
+      "workspaceId": "ws1",
+      "userId": "u1",
+      "at": "2026-01-01T00:00:00+25:00",
+      "type": "agent_activity",
+      "agentRunId": "1f9a0c2e-1234-4123-8123-123456789abc",
+      "activity": "turn_end"
+    }
+  }
+]

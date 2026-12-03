@@ -1,0 +1,69 @@
+package com.cadora.server.rules;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+/** 순수 수신자별 경고 판정. 권한 확인, 데이터 저장 및 전송은 호출자가 맡는다. */
+public final class AlertRules {
+    private AlertRules() {}
+    public record Run(String id, String userId, boolean active, String title, String startEventId) {}
+    public record File(String id, String userId, String runId, String relativePath, String category, String branch) {}
+    public record Input(String viewerId, String baseBranch, List<Run> runs, List<File> files) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Alert(String key, String type, String severity, String title, String rule, String fromUserId, String file, String branch, String myRunId, String otherRunId, List<String> evidence, List<String> actions) {}
+    private static boolean shared(String category) { return Set.of("db-schema", "dependency", "infra").contains(category); }
+    private static String dir(String path) {
+        String[] parts = path.split("/");
+        return parts.length >= 3 ? parts[0] + "/" + parts[1] + "/" : parts.length == 2 ? parts[0] + "/" : "./";
+    }
+    private static void add(Map<String, Alert> result, Alert alert) {
+        Alert prev = result.get(alert.key());
+        if (prev == null) result.put(alert.key(), alert);
+        else for (String id : alert.evidence()) if (!prev.evidence().contains(id)) prev.evidence().add(id);
+    }
+    public static List<Alert> compute(Input input) {
+        Map<String, Alert> results = new LinkedHashMap<>();
+        List<Run> mine = input.runs().stream().filter(r -> r.userId().equals(input.viewerId()) && r.active()).toList();
+        for (File f : input.files()) {
+            if (f.userId().equals(input.viewerId())) continue;
+            if (f.category().equals("db-schema") && !f.branch().equals(input.baseBranch()) && !mine.isEmpty())
+                add(results, new Alert("db|" + f.userId() + "|" + f.relativePath(), "db", "high", "DB 스키마 충돌 가능", "공유 자원(DB 스키마) 파일이 다른 팀원 브랜치에서 변경됨 + 내 에이전트 실행 중", f.userId(), f.relativePath(), f.branch(), null, null, new ArrayList<>(List.of(f.id())), List.of("notify", "evidence", "dismiss")));
+            if (f.category().equals("dependency") && !f.branch().equals(input.baseBranch()) && !mine.isEmpty())
+                add(results, new Alert("dep|" + f.userId() + "|" + f.relativePath(), "dep", "medium", "의존성 변경", "의존성 설정 파일이 다른 팀원 브랜치에서 변경됨", f.userId(), f.relativePath(), f.branch(), null, null, new ArrayList<>(List.of(f.id())), List.of("notify", "evidence", "dismiss")));
+            if (f.category().equals("infra"))
+                add(results, new Alert("env|" + f.relativePath() + "|" + f.branch(), "env", "info", "환경 변경", f.branch().equals(input.baseBranch()) ? "인프라 파일이 기준 브랜치에 반영됨 → 로컬 서버 재시작 확인" : "인프라 파일이 다른 브랜치에서 변경 중", f.userId(), f.relativePath(), f.branch(), null, null, new ArrayList<>(List.of(f.id())), f.branch().equals(input.baseBranch()) ? List.of("restart", "evidence", "dismiss") : List.of("evidence", "dismiss")));
+        }
+        for (Run my : mine) {
+            List<File> myFiles = input.files().stream().filter(f -> Objects.equals(f.runId(), my.id()) && f.userId().equals(my.userId()) && !shared(f.category())).toList();
+            Set<String> myDirs = new HashSet<>(myFiles.stream().map(f -> dir(f.relativePath())).toList());
+            for (Run other : input.runs()) {
+                if (other.userId().equals(input.viewerId()) || !other.active()) continue;
+                List<File> theirFiles = input.files().stream().filter(f -> Objects.equals(f.runId(), other.id()) && f.userId().equals(other.userId()) && !shared(f.category())).toList();
+                Set<String> overlap = new LinkedHashSet<>(theirFiles.stream().map(f -> dir(f.relativePath())).toList());
+                overlap.retainAll(myDirs);
+                double similarity = my.title() != null && other.title() != null ? TitleSimilarity.score(my.title(), other.title()) : 0;
+                boolean similar = similarity >= 0.25;
+                if (!similar && overlap.isEmpty()) continue;
+                List<String> evidence = new ArrayList<>();
+                if (my.startEventId() != null && !my.startEventId().isEmpty()) evidence.add(my.startEventId());
+                if (other.startEventId() != null && !other.startEventId().isEmpty() && !evidence.contains(other.startEventId())) evidence.add(other.startEventId());
+                for (File f : myFiles) if (overlap.contains(dir(f.relativePath())) && !evidence.contains(f.id())) evidence.add(f.id());
+                for (File f : theirFiles) if (overlap.contains(dir(f.relativePath())) && !evidence.contains(f.id())) evidence.add(f.id());
+                if (evidence.isEmpty()) continue;
+                List<String> reasons = new ArrayList<>();
+                if (similar) reasons.add("작업 제목 유사도 " + Math.round(similarity * 100) + "%");
+                if (!overlap.isEmpty()) reasons.add("같은 폴더 수정: " + String.join(", ", overlap));
+                add(results, new Alert("sim|" + my.id() + "|" + other.id(), "sim", "medium", "비슷한 작업", String.join(" · ", reasons), other.userId(), null, null, my.id(), other.id(), evidence, List.of("peek", "dismiss")));
+            }
+        }
+        return results.values().stream().sorted((a, b) -> Integer.compare(priority(a.type()), priority(b.type()))).toList();
+    }
+    private static int priority(String type) { return type.equals("db") ? 0 : type.equals("env") ? 2 : 1; }
+}

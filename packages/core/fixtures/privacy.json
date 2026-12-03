@@ -1,0 +1,12 @@
+[
+  {"name":"valid metadata","payload":{"type":"file_change","relativePath":"src/main.ts"},"rejected":[]},
+  {"name":"nested code","payload":{"nested":{"old_string":"example"}},"rejected":["코드 본문"]},
+  {"name":"prompt","payload":{"prompt":"example"},"rejected":["프롬프트 원문"]},
+  {"name":"windows path","payload":{"path":"C:\\Users\\alice\\project"},"rejected":["OS 절대경로"]},
+  {"name":"linux path","payload":{"path":"/home/alice/project"},"rejected":["OS 절대경로"]},
+  {"name":"token","payload":{"token":"sk-12345678"},"rejected":["토큰 · 비밀값"]},
+  {"name":"database credentials","payload":{"url":"mysql://alice:password@db"},"rejected":["토큰 · 비밀값"]},
+  {"name":"ordinary https URL","payload":{"url":"https://example.com/api"},"rejected":[]},
+  {"name":"email","payload":{"address":"alice@example.com"},"rejected":["쿠키 · 이메일"]},
+  {"name":"cookie","payload":{"cookie":"example"},"rejected":["쿠키 · 이메일"]}
+]

@@ -1,0 +1,5 @@
+[
+ {"name":"empty snapshot","valid":true,"value":{"workspaceId":"ws","snapshotSeq":"1201","stateRevision":"45","config":null,"members":[],"activeRuns":[],"alerts":[],"generatedAt":"2026-11-25T09:00:00Z"}},
+ {"name":"numeric cursor","valid":false,"value":{"workspaceId":"ws","snapshotSeq":1201,"stateRevision":"45","config":null,"members":[],"activeRuns":[],"alerts":[],"generatedAt":"2026-11-25T09:00:00Z"}},
+ {"name":"unexpected token","valid":false,"value":{"workspaceId":"ws","snapshotSeq":"1201","stateRevision":"45","config":null,"members":[],"activeRuns":[],"alerts":[],"generatedAt":"2026-11-25T09:00:00Z","accessToken":"private"}}
+]

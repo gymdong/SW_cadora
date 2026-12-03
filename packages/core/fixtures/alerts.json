@@ -1,0 +1,315 @@
+[
+  {
+    "name": "db warning deduplicated",
+    "input": {
+      "viewerId": "b",
+      "baseBranch": "main",
+      "runs": [
+        {
+          "id": "rb",
+          "userId": "b",
+          "active": true,
+          "title": null
+        }
+      ],
+      "files": [
+        {
+          "id": "e1",
+          "userId": "a",
+          "runId": null,
+          "relativePath": "prisma/schema.prisma",
+          "category": "db-schema",
+          "branch": "feature/a"
+        },
+        {
+          "id": "e2",
+          "userId": "a",
+          "runId": null,
+          "relativePath": "prisma/schema.prisma",
+          "category": "db-schema",
+          "branch": "feature/a"
+        }
+      ]
+    },
+    "expected": [
+      {
+        "key": "db|a|prisma/schema.prisma",
+        "type": "db",
+        "evidence": [
+          "e1",
+          "e2"
+        ],
+        "actions": [
+          "notify",
+          "evidence",
+          "dismiss"
+        ],
+        "severity": "high",
+        "fromUserId": "a",
+        "file": "prisma/schema.prisma",
+        "branch": "feature/a",
+        "title": "DB 스키마 충돌 가능",
+        "rule": "공유 자원(DB 스키마) 파일이 다른 팀원 브랜치에서 변경됨 + 내 에이전트 실행 중"
+      }
+    ]
+  },
+  {
+    "name": "author sees no db alert",
+    "input": {
+      "viewerId": "a",
+      "baseBranch": "main",
+      "runs": [
+        {
+          "id": "ra",
+          "userId": "a",
+          "active": true,
+          "title": null
+        }
+      ],
+      "files": [
+        {
+          "id": "e1",
+          "userId": "a",
+          "runId": "ra",
+          "relativePath": "prisma/schema.prisma",
+          "category": "db-schema",
+          "branch": "feature/a"
+        }
+      ]
+    },
+    "expected": []
+  },
+  {
+    "name": "env main suggests restart",
+    "input": {
+      "viewerId": "b",
+      "baseBranch": "main",
+      "runs": [],
+      "files": [
+        {
+          "id": "e1",
+          "userId": "a",
+          "runId": null,
+          "relativePath": "compose.yaml",
+          "category": "infra",
+          "branch": "main"
+        }
+      ]
+    },
+    "expected": [
+      {
+        "key": "env|compose.yaml|main",
+        "type": "env",
+        "evidence": [
+          "e1"
+        ],
+        "actions": [
+          "restart",
+          "evidence",
+          "dismiss"
+        ],
+        "severity": "info",
+        "fromUserId": "a",
+        "file": "compose.yaml",
+        "branch": "main",
+        "title": "환경 변경",
+        "rule": "인프라 파일이 기준 브랜치에 반영됨 → 로컬 서버 재시작 확인"
+      }
+    ]
+  },
+  {
+    "name": "private titles same folder",
+    "input": {
+      "viewerId": "b",
+      "baseBranch": "main",
+      "runs": [
+        {
+          "id": "rb",
+          "userId": "b",
+          "active": true,
+          "title": "회원가입"
+        },
+        {
+          "id": "ra",
+          "userId": "a",
+          "active": true,
+          "title": null
+        }
+      ],
+      "files": [
+        {
+          "id": "e1",
+          "userId": "a",
+          "runId": "ra",
+          "relativePath": "src/api/a.ts",
+          "category": "api",
+          "branch": "a"
+        },
+        {
+          "id": "e2",
+          "userId": "b",
+          "runId": "rb",
+          "relativePath": "src/api/b.ts",
+          "category": "api",
+          "branch": "b"
+        }
+      ]
+    },
+    "expected": [
+      {
+        "key": "sim|rb|ra",
+        "type": "sim",
+        "evidence": [
+          "e2",
+          "e1"
+        ],
+        "actions": [
+          "peek",
+          "dismiss"
+        ],
+        "severity": "medium",
+        "fromUserId": "a",
+        "myRunId": "rb",
+        "otherRunId": "ra",
+        "title": "비슷한 작업",
+        "rule": "같은 폴더 수정: src/api/"
+      }
+    ]
+  },
+  {
+    "name": "similar titles include run evidence",
+    "input": {
+      "viewerId": "b",
+      "baseBranch": "main",
+      "runs": [
+        {
+          "id": "rb",
+          "userId": "b",
+          "active": true,
+          "title": "회원가입 API",
+          "startEventId": "eb"
+        },
+        {
+          "id": "ra",
+          "userId": "a",
+          "active": true,
+          "title": "회원가입 API",
+          "startEventId": "ea"
+        }
+      ],
+      "files": []
+    },
+    "expected": [
+      {
+        "key": "sim|rb|ra",
+        "type": "sim",
+        "severity": "medium",
+        "title": "비슷한 작업",
+        "rule": "작업 제목 유사도 100%",
+        "fromUserId": "a",
+        "myRunId": "rb",
+        "otherRunId": "ra",
+        "evidence": [
+          "eb",
+          "ea"
+        ],
+        "actions": [
+          "peek",
+          "dismiss"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "no alert without evidence",
+    "input": {
+      "viewerId": "b",
+      "baseBranch": "main",
+      "runs": [
+        {
+          "id": "rb",
+          "userId": "b",
+          "active": true,
+          "title": "회원가입 API"
+        },
+        {
+          "id": "ra",
+          "userId": "a",
+          "active": true,
+          "title": "회원가입 API"
+        }
+      ],
+      "files": []
+    },
+    "expected": []
+  },
+  {
+    "name": "BOM separates title words",
+    "input": {
+      "viewerId": "b",
+      "baseBranch": "main",
+      "runs": [
+        {
+          "id": "rb",
+          "userId": "b",
+          "active": true,
+          "title": "api﻿server",
+          "startEventId": "eb"
+        },
+        {
+          "id": "ra",
+          "userId": "a",
+          "active": true,
+          "title": "api server",
+          "startEventId": "ea"
+        }
+      ],
+      "files": []
+    },
+    "expected": [
+      {
+        "key": "sim|rb|ra",
+        "type": "sim",
+        "severity": "medium",
+        "title": "비슷한 작업",
+        "rule": "작업 제목 유사도 100%",
+        "fromUserId": "a",
+        "myRunId": "rb",
+        "otherRunId": "ra",
+        "evidence": [
+          "eb",
+          "ea"
+        ],
+        "actions": [
+          "peek",
+          "dismiss"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "NEL is not a title delimiter",
+    "input": {
+      "viewerId": "b",
+      "baseBranch": "main",
+      "runs": [
+        {
+          "id": "rb",
+          "userId": "b",
+          "active": true,
+          "title": "apiserver",
+          "startEventId": "eb"
+        },
+        {
+          "id": "ra",
+          "userId": "a",
+          "active": true,
+          "title": "api server",
+          "startEventId": "ea"
+        }
+      ],
+      "files": []
+    },
+    "expected": []
+  }
+]
