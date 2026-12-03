@@ -166,7 +166,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
             if(change.recipientId()!=null && !change.recipientId().equals(connection.principal)) return;
             var result=buffer.append(new SnapshotBuffer.Change(change.revision(),change.eventSeq(),change.message()));
             if(result==SnapshotBuffer.Append.OVERFLOW) { connection.enqueue(() -> { close(); error(connection,"resync_required",rid,workspace); }); }
-            else if(result==SnapshotBuffer.Append.LIVE) connection.enqueue(() -> { if(!connection.sendAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),change::message)) close(); });
+            else if(result==SnapshotBuffer.Append.LIVE) connection.enqueue(() -> { if(!connection.sendAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),() -> change.liveMessage()!=null?change.liveMessage():change.message())) close(); });
         }
         void close() { AutoCloseable handle; ScheduledFuture<?> timer; synchronized(this) { if(closed) return; closed=true; buffer.invalidate(); handle=registration; registration=null; timer=expiry; expiry=null; }
             if(timer!=null) timer.cancel(false); if(handle!=null) try { handle.close(); } catch(Exception ignored) {} connection.recoveries.remove(workspace,this); synchronized(connection) { if(!connection.teams.containsKey(workspace)) connection.removePresence(workspace); } }
@@ -199,7 +199,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                 try {
                     synchronized(this) { if(closed) return; }
                     boolean sent=connection.sendAuthorized(workspace,() -> viewer?subscriptions.configAllowed(workspace,connection.token):subscriptions.allowed(workspace,connection.token),() -> {
-                        if(!viewer) return change.message();
+                        if(!viewer) return change.liveMessage()!=null?change.liveMessage():change.message();
                         Integer version=db.queryForObject("SELECT config_version FROM workspaces WHERE id=?",Integer.class,workspace);
                         ObjectNode update=json.createObjectNode(); update.put("t","config.updated"); update.put("workspaceId",workspace); update.put("version",version); return json.writeValueAsString(update);
                     });

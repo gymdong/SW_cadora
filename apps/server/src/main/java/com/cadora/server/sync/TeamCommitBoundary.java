@@ -22,8 +22,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Component
 public final class TeamCommitBoundary {
-    public record Change(long revision, Long eventSeq, String message, String recipientId) {
-        public Change(long revision, Long eventSeq, String message) { this(revision,eventSeq,message,null); }
+    public record Change(long revision, Long eventSeq, String message, String recipientId, String liveMessage) {
+        public Change(long revision, Long eventSeq, String message) { this(revision,eventSeq,message,null,null); }
+        public Change(long revision, Long eventSeq, String message, String recipientId) { this(revision,eventSeq,message,recipientId,null); }
         public Change {
             if (revision < 1 || (eventSeq != null && eventSeq < 1)) throw new IllegalArgumentException("invalid sequence");
             Objects.requireNonNull(message);

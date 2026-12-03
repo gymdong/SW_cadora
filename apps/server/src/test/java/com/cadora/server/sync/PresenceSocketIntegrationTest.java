@@ -208,4 +208,40 @@ class PresenceSocketIntegrationTest {
         } finally { socket.sendClose(1000,"done").join(); }
     }
 
+
+    @Test void liveAndRecoveredSubscriptionsReceiveContractNotifications() throws Exception {
+        String access=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user);
+        var a=new Listener(); var b=new Listener();
+        var first=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),a).join();
+        var second=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),b).join();
+        String prefix="{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"";
+        try {
+            first.sendText(prefix+"0\"}]}",true).join(); message(a); second.sendText(prefix+"1\"}]}",true).join(); message(b);
+            second.sendText("{\"t\":\"snapshot.subscribe\",\"rid\":\"s\",\"workspaceId\":\""+ws+"\"}",true).join(); String token=json.readTree(message(b)).get("snapshotToken").asString();
+            var request=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/workspaces/"+ws+"/sync/snapshot")).header("Authorization","Bearer "+access).header("X-Cadora-Snapshot-Token",token).GET().build();
+            assertThat(http.send(request,HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(200);
+            second.sendText("{\"t\":\"snapshot.apply\",\"rid\":\"a\",\"workspaceId\":\""+ws+"\",\"snapshotToken\":\""+token+"\",\"snapshotSeq\":\"5\",\"stateRevision\":\"0\"}",true).join(); assertThat(json.readTree(message(b)).get("t").asString()).isEqualTo("snapshot.ready");
+            var sync=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/workspaces/"+ws+"/members/me/sync")).header("Authorization","Bearer "+access).header("Content-Type","application/json").PUT(HttpRequest.BodyPublishers.ofString("{\"appliedVersion\":0,\"onboarding\":{\"steps\":[],\"services\":[]}}")).build();
+            assertThat(http.send(sync,HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(204);
+            for(var receiver:java.util.List.of(a,b)) { var notice=json.readTree(message(receiver)); assertThat(notice.get("t").asString()).isEqualTo("member.updated"); assertThat(notice.get("userId").asString()).isEqualTo(user); assertThat(com.cadora.server.protocol.ServerWsValidator.valid(notice)).isTrue(); }
+            String config="{\"repo\":{\"url\":\"https://github.com/team/repo.git\",\"baseBranch\":\"main\"},\"scripts\":[],\"pinnedTabs\":[],\"materials\":[],\"services\":[],\"aiRules\":null,\"secrets\":[],\"watch\":{\"extraIgnore\":[]}}";
+            var update=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/workspaces/"+ws+"/config")).header("Authorization","Bearer "+access).header("Content-Type","application/json").PUT(HttpRequest.BodyPublishers.ofString("{\"baseVersion\":0,\"summary\":\"setup\",\"config\":"+config+"}")).build();
+            assertThat(http.send(update,HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(200);
+            for(var receiver:java.util.List.of(a,b)) { var notice=json.readTree(message(receiver)); assertThat(notice.get("t").asString()).isEqualTo("config.updated"); assertThat(notice.get("authorId").asString()).isEqualTo(user); assertThat(notice.get("summary").asString()).isEqualTo("setup"); assertThat(com.cadora.server.protocol.ServerWsValidator.valid(notice)).isTrue(); }
+        } finally { first.sendClose(1000,"done").join(); second.sendClose(1000,"done").join(); }
+    }
+
+
+    @Test void viewerReceivesOnlyMinimalConfigNotice() throws Exception {
+        String viewer=UUID.randomUUID().toString(); db.update("INSERT INTO users(id,display_name,created_at) VALUES(?,?,UTC_TIMESTAMP(6))",viewer,"viewer"); db.update("INSERT INTO memberships(workspace_id,user_id,role,joined_at) VALUES(?,?,?,UTC_TIMESTAMP(6))",ws,viewer,"VIEWER");
+        String access=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user), viewerAccess=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(viewer);
+        var listener=new Listener(); var socket=http.newWebSocketBuilder().header("Authorization","Bearer "+viewerAccess).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),listener).join();
+        try {
+            socket.sendText("{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"0\"}]}",true).join(); message(listener);
+            String config="{\"repo\":{\"url\":\"https://github.com/team/repo.git\",\"baseBranch\":\"main\"},\"scripts\":[],\"pinnedTabs\":[],\"materials\":[],\"services\":[],\"aiRules\":null,\"secrets\":[],\"watch\":{\"extraIgnore\":[]}}";
+            var update=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/workspaces/"+ws+"/config")).header("Authorization","Bearer "+access).header("Content-Type","application/json").PUT(HttpRequest.BodyPublishers.ofString("{\"baseVersion\":0,\"summary\":\"setup\",\"config\":"+config+"}")).build(); assertThat(http.send(update,HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(200);
+            var notice=json.readTree(message(listener)); assertThat(notice.get("t").asString()).isEqualTo("config.updated"); assertThat(notice.propertyNames()).containsExactlyInAnyOrder("t","workspaceId","version");
+        } finally { socket.sendClose(1000,"done").join(); db.update("DELETE FROM memberships WHERE workspace_id=? AND user_id=?",ws,viewer); db.update("DELETE FROM users WHERE id=?",viewer); }
+    }
+
 }
