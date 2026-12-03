@@ -2,6 +2,10 @@ package com.cadora.server.sync;
 
 import java.util.*;
 import java.util.function.BooleanSupplier;
+import java.util.concurrent.*;
+import jakarta.annotation.PreDestroy;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -18,9 +22,15 @@ public final class PresenceRegistry implements PresenceSource {
     private final TeamCommitBoundary boundary;
     private final JsonMapper json=new JsonMapper();
     private final Map<String,Map<String,Map<String,String>>> teams=new HashMap<>();
+    private record Departure(String workspace,String user,String connection) {}
+    private final Set<Departure> pending=ConcurrentHashMap.newKeySet();
+    private final ScheduledExecutorService retry=Executors.newSingleThreadScheduledExecutor(r -> { Thread t=new Thread(r,"sync-presence-cleanup"); t.setDaemon(true); return t; });
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public static final class Unavailable extends RuntimeException {}
     private static final List<String> ORDER=List.of("active","background","sleep","elsewhere","offline");
-    public PresenceRegistry(JdbcTemplate db,TeamCommitBoundary boundary) { this.db=db; this.boundary=boundary; }
-    @Override public synchronized boolean online(String ws,String user) { return !aggregate(sessions(ws,user)).equals("offline"); }
+    public PresenceRegistry(JdbcTemplate db,TeamCommitBoundary boundary) { this.db=db; this.boundary=boundary; retry.scheduleWithFixedDelay(this::retryDepartures,1,1,TimeUnit.SECONDS); }
+    @PreDestroy public void shutdown() { retry.shutdownNow(); }
+    @Override public synchronized boolean online(String ws,String user) { if(pending.stream().anyMatch(d -> d.workspace().equals(ws))) throw new Unavailable(); return !aggregate(sessions(ws,user)).equals("offline"); }
     private Map<String,String> sessions(String ws,String user) { return teams.getOrDefault(ws,Map.of()).getOrDefault(user,Map.of()); }
     private static String aggregate(Map<String,String> states) {
         for(String state:ORDER) if(states.containsValue(state)) return state;
@@ -52,5 +62,13 @@ public final class PresenceRegistry implements PresenceSource {
             return new TeamCommitBoundary.Result<>(true,new TeamCommitBoundary.Change(revision,null,json.writeValueAsString(message)));
         });
     }
-    public void disconnect(String ws,String user,String connection) { update(ws,user,connection,"offline",()->true); }
+    public void disconnect(String ws,String user,String connection) {
+        Departure departure=new Departure(ws,user,connection); pending.add(departure); reconcile(departure);
+    }
+    private void retryDepartures() { for(Departure departure:pending) reconcile(departure); }
+    private void reconcile(Departure departure) {
+        try {
+            if(update(departure.workspace(),departure.user(),departure.connection(),"offline",()->true)) pending.remove(departure);
+        } catch(RuntimeException failure) { /* Keep reads unavailable until the committed removal succeeds. */ }
+    }
 }

@@ -99,7 +99,8 @@ public class ExperimentalSocket implements WebSocketConfigurer {
             });
             if(!allowed) throw new SnapshotFailure(403,"forbidden");
             return output.get();
-        } catch(RuntimeException e) { recovery.close(); throw e; }
+        } catch(PresenceRegistry.Unavailable e) { recovery.close(); throw new SnapshotFailure(503,"service_unavailable"); }
+        catch(RuntimeException e) { recovery.close(); throw e; }
     }
     private class Auth implements HandshakeInterceptor {
         @Override public boolean beforeHandshake(ServerHttpRequest request,ServerHttpResponse response,WebSocketHandler handler,Map<String,Object> attributes) {

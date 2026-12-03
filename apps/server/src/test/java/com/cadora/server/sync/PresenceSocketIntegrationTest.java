@@ -22,6 +22,7 @@ class PresenceSocketIntegrationTest {
     @LocalServerPort int port;
     @Autowired JdbcTemplate db;
     @Autowired TeamCommitBoundary boundary;
+    @Autowired PresenceRegistry presence;
     final String user=UUID.randomUUID().toString(),ws=UUID.randomUUID().toString();
     final HttpClient http=HttpClient.newHttpClient(); final JsonMapper json=new JsonMapper();
     final String key="test-only-signing-key-at-least-32-bytes";
@@ -136,6 +137,55 @@ class PresenceSocketIntegrationTest {
             var presence=one.get("t").asString().equals("presence")?one:two; assertThat(presence.get("state").asString()).isEqualTo("offline");
             first.sendText(update,true).join(); assertThat(json.readTree(message(a)).get("code").asString()).isEqualTo("forbidden");
         } finally { first.sendClose(1000,"done").join(); second.sendClose(1000,"done").join(); db.update("DELETE FROM memberships WHERE workspace_id=? AND user_id=?",ws,peer); db.update("DELETE FROM users WHERE id=?",peer); }
+    }
+
+
+    @Test
+    @EnabledIfEnvironmentVariable(named="CADORA_MYSQL_OUTAGE_TEST",matches="true")
+    void databaseOutageDefersDisconnectAndFailsClosedUntilReconciled() throws Exception {
+        String container=System.getenv("CADORA_MYSQL_CONTAINER"); assertThat(container).startsWith("cadora-task-fe7b-");
+        String access=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user);
+        var listener=new Listener(); var socket=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),listener).join();
+        String hello="{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"0\"}]}";
+        socket.sendText(hello,true).join(); message(listener);
+        socket.sendText("{\"t\":\"presence.update\",\"rid\":\"p\",\"workspaceId\":\""+ws+"\",\"state\":\"active\"}",true).join();
+        assertThat(json.readTree(message(listener)).get("state").asString()).isEqualTo("active"); assertThat(presence.online(ws,user)).isTrue();
+        boolean paused=false;
+        try {
+            var pause=new ProcessBuilder("docker","pause",container).start(); assertThat(pause.waitFor(10,TimeUnit.SECONDS)).isTrue(); assertThat(pause.exitValue()).isZero(); paused=true;
+            socket.sendClose(1000,"done").join();
+            long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(8); boolean unavailable=false;
+            while(System.nanoTime()<until && !unavailable) { try { presence.online(ws,user); Thread.sleep(50); } catch(PresenceRegistry.Unavailable expected) { unavailable=true; } }
+            assertThat(unavailable).isTrue();
+            Thread.sleep(2500); // Exceeds the JDBC socket timeout so the first cleanup attempt fails.
+            assertThatThrownBy(() -> presence.online(ws,user)).isInstanceOf(PresenceRegistry.Unavailable.class);
+        } finally {
+            if(paused) { var unpause=new ProcessBuilder("docker","unpause",container).start(); assertThat(unpause.waitFor(10,TimeUnit.SECONDS)).isTrue(); assertThat(unpause.exitValue()).isZero(); }
+            socket.abort();
+        }
+        long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(20); boolean offline=false;
+        while(System.nanoTime()<until && !offline) { try { offline=!presence.online(ws,user); if(!offline) Thread.sleep(100); } catch(PresenceRegistry.Unavailable expected) { Thread.sleep(100); } }
+        assertThat(offline).isTrue();
+        var request=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/workspaces/"+ws+"/members")).header("Authorization","Bearer "+access).GET().build();
+        var response=http.send(request,HttpResponse.BodyHandlers.ofString()); assertThat(response.statusCode()).isEqualTo(200); assertThat(json.readTree(response.body()).get(0).get("online").asBoolean()).isFalse();
+    }
+
+
+    @Test void memberSyncRacingSnapshotIsIncludedOrBuffered() throws Exception {
+        String access=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user);
+        var listener=new Listener(); var socket=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),listener).join();
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            socket.sendText("{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"1\"}]}",true).join(); message(listener);
+            socket.sendText("{\"t\":\"snapshot.subscribe\",\"rid\":\"s\",\"workspaceId\":\""+ws+"\"}",true).join(); String token=json.readTree(message(listener)).get("snapshotToken").asString();
+            var snapshotRequest=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/workspaces/"+ws+"/sync/snapshot")).header("Authorization","Bearer "+access).header("X-Cadora-Snapshot-Token",token).GET().build();
+            var updateRequest=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/workspaces/"+ws+"/members/me/sync")).header("Authorization","Bearer "+access).header("Content-Type","application/json").PUT(HttpRequest.BodyPublishers.ofString("{\"appliedVersion\":0,\"onboarding\":{\"steps\":[],\"services\":[]}}")).build();
+            var gate=new CountDownLatch(1); var snapshot=pool.submit(()->{ gate.await(); return http.send(snapshotRequest,HttpResponse.BodyHandlers.ofString()); }); var update=pool.submit(()->{ gate.await(); return http.send(updateRequest,HttpResponse.BodyHandlers.ofString()); }); gate.countDown();
+            var response=snapshot.get(10,TimeUnit.SECONDS); assertThat(response.statusCode()).isEqualTo(200); assertThat(update.get(10,TimeUnit.SECONDS).statusCode()).isEqualTo(204);
+            var state=json.readTree(response.body()); String revision=state.get("stateRevision").asString(); assertThat(revision).isIn("0","1"); assertThat(state.get("members").get(0).get("onboarding").isNull()).isEqualTo(revision.equals("0"));
+            socket.sendText("{\"t\":\"snapshot.apply\",\"rid\":\"a\",\"workspaceId\":\""+ws+"\",\"snapshotToken\":\""+token+"\",\"snapshotSeq\":\"5\",\"stateRevision\":\""+revision+"\"}",true).join();
+            if(revision.equals("0")) { var notice=json.readTree(message(listener)); assertThat(notice.get("t").asString()).isEqualTo("state.changed"); assertThat(notice.get("resources").get(0).asString()).isEqualTo("members"); }
+            assertThat(json.readTree(message(listener)).get("t").asString()).isEqualTo("snapshot.ready");
+        } finally { socket.sendClose(1000,"done").join(); }
     }
 
 }
