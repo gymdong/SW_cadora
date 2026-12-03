@@ -1,0 +1,141 @@
+package com.cadora.server.sync;
+
+import static org.assertj.core.api.Assertions.*;
+import com.cadora.server.auth.TokenService;
+import java.net.URI;
+import java.net.http.*;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.util.UUID;
+import java.util.concurrent.*;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.JdbcTemplate;
+import tools.jackson.databind.json.JsonMapper;
+
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"cadora.sync.experimental-socket=true","cadora.sync.experimental-presence=true","cadora.sync.experimental-snapshot-provider=true","cadora.auth.signing-key=test-only-signing-key-at-least-32-bytes"})
+@EnabledIfEnvironmentVariable(named="CADORA_MYSQL_TEST",matches="true")
+class PresenceSocketIntegrationTest {
+    @LocalServerPort int port;
+    @Autowired JdbcTemplate db;
+    @Autowired TeamCommitBoundary boundary;
+    final String user=UUID.randomUUID().toString(),ws=UUID.randomUUID().toString();
+    final HttpClient http=HttpClient.newHttpClient(); final JsonMapper json=new JsonMapper();
+    final String key="test-only-signing-key-at-least-32-bytes";
+    static class Listener implements WebSocket.Listener {
+        final BlockingQueue<String> messages=new LinkedBlockingQueue<>(); final StringBuilder text=new StringBuilder();
+        public CompletionStage<?> onText(WebSocket ws,CharSequence part,boolean last) { text.append(part); if(last) { messages.add(text.toString()); text.setLength(0); } ws.request(1); return null; }
+    }
+    @BeforeEach void setup() {
+        db.update("INSERT INTO users(id,display_name,created_at) VALUES(?,?,UTC_TIMESTAMP(6))",user,"test");
+        db.update("INSERT INTO workspaces(id,name,type,created_at,deleted_event_seq,last_event_seq) VALUES(?,?,?,UTC_TIMESTAMP(6),5,5)",ws,"test","CUSTOM");
+        db.update("INSERT INTO memberships(workspace_id,user_id,role,joined_at) VALUES(?,?,?,UTC_TIMESTAMP(6))",ws,user,"LEADER");
+    }
+    @AfterEach void cleanup() { db.update("DELETE FROM workspaces WHERE id=?",ws); db.update("DELETE FROM users WHERE id=?",user); }
+    String message(Listener l) throws Exception { String value=l.messages.poll(10,TimeUnit.SECONDS); assertThat(value).isNotNull(); return value; }
+    @Test void presenceIsConsistentAcrossSnapshotBufferAndDisconnect() throws Exception {
+        String access=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user);
+        var a=new Listener(); var b=new Listener();
+        var first=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),a).join();
+        var second=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),b).join();
+        String prefix="{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"";
+        try {
+            first.sendText(prefix+"0\"}]}",true).join(); assertThat(json.readTree(message(a)).get("subscriptions").get(0).get("status").asString()).isEqualTo("subscribed");
+            second.sendText(prefix+"1\"}]}",true).join(); assertThat(json.readTree(message(b)).get("subscriptions").get(0).get("status").asString()).isEqualTo("recovery_required");
+            second.sendText("{\"t\":\"snapshot.subscribe\",\"rid\":\"s\",\"workspaceId\":\""+ws+"\"}",true).join();
+            String recovery=json.readTree(message(b)).get("snapshotToken").asString();
+            first.sendText("{\"t\":\"presence.update\",\"rid\":\"p\",\"workspaceId\":\""+ws+"\",\"state\":\"active\"}",true).join();
+            assertThat(json.readTree(message(a)).get("state").asString()).isEqualTo("active");
+            var request=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/workspaces/"+ws+"/sync/snapshot")).header("Authorization","Bearer "+access).header("X-Cadora-Snapshot-Token",recovery).GET().build();
+            var response=http.send(request,HttpResponse.BodyHandlers.ofString()); assertThat(response.statusCode()).isEqualTo(200);
+            var snapshot=json.readTree(response.body()); assertThat(snapshot.get("members").get(0).get("online").asBoolean()).isTrue();
+            assertThat(snapshot.get("stateRevision").asString()).isEqualTo("1");
+            first.sendText("{\"t\":\"presence.update\",\"rid\":\"p2\",\"workspaceId\":\""+ws+"\",\"state\":\"background\"}",true).join();
+            assertThat(json.readTree(message(a)).get("state").asString()).isEqualTo("background");
+            second.sendText("{\"t\":\"snapshot.apply\",\"rid\":\"s2\",\"workspaceId\":\""+ws+"\",\"snapshotToken\":\""+recovery+"\",\"snapshotSeq\":\"5\",\"stateRevision\":\"1\"}",true).join();
+            assertThat(json.readTree(message(b)).get("state").asString()).isEqualTo("background");
+            assertThat(json.readTree(message(b)).get("t").asString()).isEqualTo("snapshot.ready");
+            var members=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/workspaces/"+ws+"/members")).header("Authorization","Bearer "+access).GET().build();
+            assertThat(json.readTree(http.send(members,HttpResponse.BodyHandlers.ofString()).body()).get(0).get("online").asBoolean()).isTrue();
+            first.sendClose(1000,"done").join();
+            assertThat(json.readTree(message(b)).get("state").asString()).isEqualTo("offline");
+            assertThat(json.readTree(http.send(members,HttpResponse.BodyHandlers.ofString()).body()).get(0).get("online").asBoolean()).isFalse();
+        } finally { first.abort(); second.sendClose(1000,"done").join(); }
+    }
+
+    @Test void concurrentSnapshotAndPresenceHaveNoLostTransition() throws Exception {
+        String access=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user);
+        var a=new Listener(); var b=new Listener();
+        var first=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),a).join();
+        var second=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),b).join();
+        String prefix="{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"";
+        try(var pool=Executors.newSingleThreadExecutor()) {
+            first.sendText(prefix+"0\"}]}",true).join(); message(a);
+            second.sendText(prefix+"1\"}]}",true).join(); message(b);
+            second.sendText("{\"t\":\"snapshot.subscribe\",\"rid\":\"s\",\"workspaceId\":\""+ws+"\"}",true).join();
+            String token=json.readTree(message(b)).get("snapshotToken").asString();
+            var request=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v1/workspaces/"+ws+"/sync/snapshot")).header("Authorization","Bearer "+access).header("X-Cadora-Snapshot-Token",token).GET().build();
+            var gate=new CountDownLatch(1); var response=pool.submit(()->{ gate.await(); return http.send(request,HttpResponse.BodyHandlers.ofString()); });
+            gate.countDown(); first.sendText("{\"t\":\"presence.update\",\"rid\":\"p\",\"workspaceId\":\""+ws+"\",\"state\":\"active\"}",true).join();
+            assertThat(json.readTree(message(a)).get("state").asString()).isEqualTo("active");
+            var result=response.get(10,TimeUnit.SECONDS); assertThat(result.statusCode()).isEqualTo(200); var snapshot=json.readTree(result.body());
+            String revision=snapshot.get("stateRevision").asString(); boolean online=snapshot.get("members").get(0).get("online").asBoolean();
+            assertThat(revision).isIn("0","1"); assertThat(online).isEqualTo(revision.equals("1"));
+            second.sendText("{\"t\":\"snapshot.apply\",\"rid\":\"s2\",\"workspaceId\":\""+ws+"\",\"snapshotToken\":\""+token+"\",\"snapshotSeq\":\"5\",\"stateRevision\":\""+revision+"\"}",true).join();
+            if(revision.equals("0")) assertThat(json.readTree(message(b)).get("state").asString()).isEqualTo("active");
+            assertThat(json.readTree(message(b)).get("t").asString()).isEqualTo("snapshot.ready");
+        } finally { first.sendClose(1000,"done").join(); second.sendClose(1000,"done").join(); }
+    }
+
+
+    @Test void multipleConnectionsAggregateAndViewerCannotPublish() throws Exception {
+        String viewer=UUID.randomUUID().toString();
+        db.update("INSERT INTO users(id,display_name,created_at) VALUES(?,?,UTC_TIMESTAMP(6))",viewer,"viewer");
+        db.update("INSERT INTO memberships(workspace_id,user_id,role,joined_at) VALUES(?,?,?,UTC_TIMESTAMP(6))",ws,viewer,"VIEWER");
+        String access=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user);
+        String viewerAccess=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(viewer);
+        var a=new Listener(); var b=new Listener(); var v=new Listener();
+        var first=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),a).join();
+        var second=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),b).join();
+        var third=http.newWebSocketBuilder().header("Authorization","Bearer "+viewerAccess).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),v).join();
+        String hello="{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"0\"}]}";
+        try {
+            first.sendText(hello,true).join(); message(a); second.sendText(hello,true).join(); message(b); third.sendText(hello,true).join(); message(v);
+            first.sendText("{\"t\":\"presence.update\",\"rid\":\"p\",\"workspaceId\":\""+ws+"\",\"state\":\"active\"}",true).join();
+            assertThat(json.readTree(message(a)).get("state").asString()).isEqualTo("active"); assertThat(json.readTree(message(b)).get("state").asString()).isEqualTo("active");
+            assertThat(v.messages.poll(300,TimeUnit.MILLISECONDS)).isNull();
+            third.sendText("{\"t\":\"presence.update\",\"rid\":\"v\",\"workspaceId\":\""+ws+"\",\"state\":\"active\"}",true).join();
+            assertThat(json.readTree(message(v)).get("code").asString()).isEqualTo("forbidden");
+            second.sendText("{\"t\":\"presence.update\",\"rid\":\"p2\",\"workspaceId\":\""+ws+"\",\"state\":\"background\"}",true).join();
+            assertThat(b.messages.poll(300,TimeUnit.MILLISECONDS)).isNull();
+            first.sendClose(1000,"done").join(); assertThat(json.readTree(message(b)).get("state").asString()).isEqualTo("background");
+        } finally { first.abort(); second.sendClose(1000,"done").join(); third.sendClose(1000,"done").join(); db.update("DELETE FROM memberships WHERE workspace_id=? AND user_id=?",ws,viewer); db.update("DELETE FROM users WHERE id=?",viewer); }
+    }
+
+
+    @Test void demotionRemovesPresenceAndPreventsFurtherUpdates() throws Exception {
+        String peer=UUID.randomUUID().toString(); db.update("INSERT INTO users(id,display_name,created_at) VALUES(?,?,UTC_TIMESTAMP(6))",peer,"peer");
+        db.update("INSERT INTO memberships(workspace_id,user_id,role,joined_at) VALUES(?,?,?,UTC_TIMESTAMP(6))",ws,peer,"MEMBER");
+        String access=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(user);
+        String peerAccess=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC()).issueAccessToken(peer);
+        var a=new Listener(); var b=new Listener();
+        var first=http.newWebSocketBuilder().header("Authorization","Bearer "+access).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),a).join();
+        var second=http.newWebSocketBuilder().header("Authorization","Bearer "+peerAccess).buildAsync(URI.create("ws://localhost:"+port+"/v1/ws"),b).join();
+        String hello="{\"t\":\"hello\",\"rid\":\"h\",\"client\":{\"app\":\"desktop\",\"version\":\"1\",\"os\":\"win32\"},\"workspaces\":[{\"id\":\""+ws+"\",\"afterSeq\":\"0\"}]}";
+        try {
+            first.sendText(hello,true).join(); message(a); second.sendText(hello,true).join(); message(b);
+            String update="{\"t\":\"presence.update\",\"rid\":\"p\",\"workspaceId\":\""+ws+"\",\"state\":\"active\"}";
+            first.sendText(update,true).join(); message(a); message(b);
+            boundary.commit(ws,()-> { db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws); db.update("UPDATE memberships SET role=? WHERE workspace_id=? AND user_id=?","VIEWER",ws,user); db.update("UPDATE workspaces SET state_revision=state_revision+1 WHERE id=?",ws); long rev=db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws); return new TeamCommitBoundary.Result<>(true,new TeamCommitBoundary.Change(rev,null,"{\"t\":\"state.changed\",\"workspaceId\":\""+ws+"\",\"stateRevision\":\""+rev+"\",\"resources\":[\"members\"]}")); });
+            assertThat(json.readTree(message(a)).get("code").asString()).isEqualTo("forbidden");
+            var one=json.readTree(message(b)); var two=json.readTree(message(b));
+            assertThat(java.util.Set.of(one.get("t").asString(),two.get("t").asString())).containsExactlyInAnyOrder("presence","state.changed");
+            var presence=one.get("t").asString().equals("presence")?one:two; assertThat(presence.get("state").asString()).isEqualTo("offline");
+            first.sendText(update,true).join(); assertThat(json.readTree(message(a)).get("code").asString()).isEqualTo("forbidden");
+        } finally { first.sendClose(1000,"done").join(); second.sendClose(1000,"done").join(); db.update("DELETE FROM memberships WHERE workspace_id=? AND user_id=?",ws,peer); db.update("DELETE FROM users WHERE id=?",peer); }
+    }
+
+}

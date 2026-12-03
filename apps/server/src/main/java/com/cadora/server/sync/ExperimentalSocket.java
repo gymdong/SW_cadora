@@ -47,12 +47,13 @@ public class ExperimentalSocket implements WebSocketConfigurer {
     private final EventStore events;
     private final TransactionTemplate snapshotTx;
     private final ObjectProvider<SnapshotStateProvider> snapshotProvider;
+    private final ObjectProvider<PresenceRegistry> presenceProvider;
     private final Map<String,Connection> connections=new ConcurrentHashMap<>();
     private final JsonMapper json=new JsonMapper();
     private final ScheduledExecutorService timers=Executors.newSingleThreadScheduledExecutor(r -> { Thread t=new Thread(r,"sync-token-expiry"); t.setDaemon(true); return t; });
     private final Map<String,ScheduledFuture<?>> expiration=new ConcurrentHashMap<>();
-    public ExperimentalSocket(JdbcTemplate db,@Value("${cadora.auth.signing-key}") String key, ActivitySubscriptions subscriptions, TeamCommitBoundary boundary, PlatformTransactionManager manager, ObjectProvider<SnapshotStateProvider> snapshotProvider) {
-        this.db=db; this.subscriptions=subscriptions; this.boundary=boundary; this.snapshotProvider=snapshotProvider; this.snapshotTx=new TransactionTemplate(manager); this.snapshotTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW); this.events=new EventStore(db,new TransactionTemplate(manager),Clock.systemUTC(),boundary); this.tokens=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC());
+    public ExperimentalSocket(JdbcTemplate db,@Value("${cadora.auth.signing-key}") String key, ActivitySubscriptions subscriptions, TeamCommitBoundary boundary, PlatformTransactionManager manager, ObjectProvider<SnapshotStateProvider> snapshotProvider, ObjectProvider<PresenceRegistry> presenceProvider) {
+        this.db=db; this.subscriptions=subscriptions; this.boundary=boundary; this.snapshotProvider=snapshotProvider; this.presenceProvider=presenceProvider; this.snapshotTx=new TransactionTemplate(manager); this.snapshotTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW); this.events=new EventStore(db,new TransactionTemplate(manager),Clock.systemUTC(),boundary); this.tokens=new TokenService(key.getBytes(StandardCharsets.UTF_8),Clock.systemUTC());
     }
     @Override public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(new Handler(),"/v1/ws").addInterceptors(new Auth());
@@ -121,6 +122,8 @@ public class ExperimentalSocket implements WebSocketConfigurer {
         final Set<String> recoverable=ConcurrentHashMap.newKeySet();
         final Map<String,Recovery> recoveries=new ConcurrentHashMap<>();
         final Set<String> reportedConflicts=ConcurrentHashMap.newKeySet();
+        final Set<String> presenceTeams=ConcurrentHashMap.newKeySet();
+        boolean ended;
         ScheduledFuture<?> conflictTimer;
         final ThreadPoolExecutor sender=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(25100),r -> { Thread t=new Thread(r,"sync-ws-output"); t.setDaemon(true); return t; });
         Connection(WebSocketSession s) { socket=s; token=(String)s.getAttributes().get("token"); principal=(String)s.getAttributes().get("principal"); }
@@ -150,7 +153,8 @@ public class ExperimentalSocket implements WebSocketConfigurer {
             } catch(EventStore.Rejected ignored) { }
         }
         void startConflictChecks() { synchronized(this) { if(socket.isOpen()) conflictTimer=timers.scheduleWithFixedDelay(() -> enqueue(this::checkConflicts),30,30,TimeUnit.SECONDS); } }
-        void cleanup() { synchronized(this) { if(conflictTimer!=null) { conflictTimer.cancel(false); conflictTimer=null; } } for(Sub sub:teams.values()) sub.close(); teams.clear(); for(Recovery recovery:recoveries.values()) recovery.close(); recoveries.clear(); sender.shutdownNow(); }
+        void removePresence(String workspace) { PresenceRegistry registry=presenceProvider.getIfAvailable(); if(registry!=null && presenceTeams.remove(workspace)) registry.disconnect(workspace,principal,socket.getId()); }
+        void cleanup() { synchronized(this) { ended=true; for(String ws:List.copyOf(presenceTeams)) removePresence(ws); if(conflictTimer!=null) { conflictTimer.cancel(false); conflictTimer=null; } } for(Sub sub:teams.values()) sub.close(); teams.clear(); for(Recovery recovery:recoveries.values()) recovery.close(); recoveries.clear(); sender.shutdownNow(); }
     }
     private class Recovery {
         final Connection connection; final String workspace,rid; final SnapshotBuffer buffer;
@@ -164,7 +168,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
             else if(result==SnapshotBuffer.Append.LIVE) connection.enqueue(() -> { if(!connection.sendAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),change::message)) close(); });
         }
         void close() { AutoCloseable handle; ScheduledFuture<?> timer; synchronized(this) { if(closed) return; closed=true; buffer.invalidate(); handle=registration; registration=null; timer=expiry; expiry=null; }
-            if(timer!=null) timer.cancel(false); if(handle!=null) try { handle.close(); } catch(Exception ignored) {} connection.recoveries.remove(workspace,this); }
+            if(timer!=null) timer.cancel(false); if(handle!=null) try { handle.close(); } catch(Exception ignored) {} connection.recoveries.remove(workspace,this); synchronized(connection) { if(!connection.teams.containsKey(workspace)) connection.removePresence(workspace); } }
     }
     private class Sub {
         final Connection connection; final String workspace; final List<TeamCommitBoundary.Change> pending=new ArrayList<>();
@@ -258,7 +262,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                         sub.viewer=!roles.isEmpty() && roles.getFirst().equals("VIEWER");
                         TeamCommitBoundary.Observer observer=new TeamCommitBoundary.Observer() {
                             public void committed(TeamCommitBoundary.Change change) { sub.receive(change); }
-                            public void failed() { c.enqueue(() -> { error(c,"forbidden",null,ws); sub.close(); }); }
+                            public void failed() { c.enqueue(() -> { sub.close(); synchronized(c) { c.removePresence(ws); } error(c,"forbidden",null,ws); }); }
                         };
                         AutoCloseable handle=sub.viewer?subscriptions.subscribeConfig(ws,c.token,observer):subscriptions.subscribe(ws,c.token,observer);
                         if(!sub.install(handle)) throw new SecurityException("forbidden");
@@ -279,7 +283,7 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                 try {
                     AutoCloseable handle=subscriptions.subscribe(ws,c.token,new TeamCommitBoundary.Observer() {
                         public void committed(TeamCommitBoundary.Change change) { recovery.receive(change); }
-                        public void failed() { c.enqueue(() -> { error(c,"forbidden",rid,ws); recovery.close(); }); }
+                        public void failed() { c.enqueue(() -> { recovery.close(); synchronized(c) { c.removePresence(ws); } error(c,"forbidden",rid,ws); }); }
                     });
                     if(!recovery.install(handle)) { error(c,"snapshot_invalid",rid,ws); return; }
                     c.recoveries.put(ws,recovery);
@@ -310,6 +314,15 @@ public class ExperimentalSocket implements WebSocketConfigurer {
                         } catch(IllegalStateException e) { recovery.close(); }
                     });
                 } catch(NumberFormatException e) { error(c,"snapshot_invalid",rid,ws); }
+            } else if(type.equals("presence.update")) {
+                String ws=request.get("workspaceId").asString(), state=request.get("state").asString();
+                PresenceRegistry registry=presenceProvider.getIfAvailable();
+                if(registry==null) { error(c,"service_unavailable",rid,ws); return; }
+                synchronized(c) {
+                    if(c.ended || !c.socket.isOpen() || (!c.teams.containsKey(ws) && !c.recoveries.containsKey(ws))) { error(c,"forbidden",rid,ws); return; }
+                    if(!registry.update(ws,c.principal,c.socket.getId(),state,() -> subscriptions.allowed(ws,c.token))) { error(c,"forbidden",rid,ws); return; }
+                    if(state.equals("offline")) c.presenceTeams.remove(ws); else c.presenceTeams.add(ws);
+                }
             } else if(type.equals("ping")) {
                 ObjectNode reply=json.createObjectNode(); reply.put("t","pong"); reply.put("rid",rid); c.send(json.writeValueAsString(reply));
             } else if(type.equals("event.publish")) {

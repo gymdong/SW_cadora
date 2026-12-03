@@ -32,6 +32,8 @@ import tools.jackson.databind.node.ObjectNode;
 @ConditionalOnProperty(name="cadora.auth.signing-key")
 public class TeamController {
     private final JdbcTemplate db;
+    private com.cadora.server.sync.PresenceSource presence;
+    @Autowired(required=false) void setPresence(com.cadora.server.sync.PresenceSource source) { this.presence=source; }
     private final TransactionTemplate tx;
     private final TeamCommitBoundary boundary;
     private final TokenService tokens;
@@ -125,14 +127,19 @@ public class TeamController {
         String user=user(auth); boundary.deleteTeam(ws,()->{workspace(ws,true);leader(ws,user);db.update("DELETE FROM workspaces WHERE id=?",ws);return Boolean.TRUE;}); return ResponseEntity.noContent().build();
     }
     private Member member(String ws,String user) {
-        var rows=db.query("SELECT m.user_id,u.display_name,m.role,m.applied_version,m.onboarding FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=?",(r,n)->memberRow(r),ws,user);
+        var rows=db.query("SELECT m.user_id,u.display_name,m.role,m.applied_version,m.onboarding FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=?",(r,n)->memberRow(ws,r),ws,user);
         if(rows.isEmpty()) throw missing(); return rows.getFirst();
     }
-    private Member memberRow(ResultSet r) throws SQLException { String onboarding=r.getString(5); return new Member(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),onboarding==null?null:json.readTree(onboarding),false); }
+    private Member memberRow(String ws,ResultSet r) throws SQLException { String onboarding=r.getString(5), user=r.getString(1); return new Member(user,r.getString(2),r.getString(3),r.getInt(4),onboarding==null?null:json.readTree(onboarding),presence!=null && presence.online(ws,user)); }
     @GetMapping("/workspaces/{ws}/members")
     List<Member> members(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws) {
-        String user=user(auth); if(role(ws,user).equals("VIEWER")) throw forbidden();
-        return db.query("SELECT m.user_id,u.display_name,m.role,m.applied_version,m.onboarding FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? ORDER BY m.user_id",(r,n)->memberRow(r),ws);
+        String user=user(auth);
+        var result=new java.util.concurrent.atomic.AtomicReference<List<Member>>();
+        boundary.runAuthorized(ws,()->true,()-> {
+            if(role(ws,user).equals("VIEWER")) throw forbidden();
+            result.set(db.query("SELECT m.user_id,u.display_name,m.role,m.applied_version,m.onboarding FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? ORDER BY m.user_id",(r,n)->memberRow(ws,r),ws));
+        });
+        return result.get();
     }
     private void protectLast(String ws,String target,String next) {
         Member m=member(ws,target);
