@@ -107,9 +107,9 @@ SW_cadora/
 │  │        ├─ screens/         # Workspace · Team · Activity · Calendar
 │  │        ├─ components/
 │  │        └─ styles/          # prototype/styles.css 토큰
-│  └─ server/                   # Java 26 + Spring Boot 4.2.x + WebSocket
+│  └─ server/                   # Java 26 + Spring Boot 4.2.0 + WebSocket
 │     ├─ Dockerfile             # 서버 이미지
-│     ├─ build.gradle           # 빌드 도구는 Gradle 제안
+│     ├─ build.gradle           # Gradle 서버 빌드
 │     └─ src/                   # REST · WS · auth · rules · persistence
 ├─ compose.yaml                 # 서버 + MySQL 로컬 개발
 ├─ packages/
@@ -120,6 +120,8 @@ SW_cadora/
 └─ docs/  PRD.md · ARCHITECTURE.md · API.md · ui/
 ```
 
+서버는 Java 26과 Spring Boot 4.2.0을 사용하고 Gradle로 빌드한다. 영속성에는 Spring Data JPA를 사용하며 MySQL 스키마 변경 이력은 Flyway의 SQL 마이그레이션으로 관리한다. 복잡하거나 성능이 중요한 조회·처리에는 필요에 따라 SQL을 사용할 수 있다. Java 26은 단기 지원 버전이며 Eclipse Temurin의 일반 업데이트는 2026년 9월 종료되었으므로, 팀은 보안 업데이트 경로와 상위 버전 전환 계획을 관리한다. 서버 호스팅 업체·환경은 미정이다.
+
 ### 4.1 핵심 의존성
 
 | 영역 | 패키지 | 메모 |
@@ -127,7 +129,7 @@ SW_cadora/
 | 데스크톱 | `electron`, `electron-vite`, `electron-builder`, `react`, `xterm`(@xterm/xterm) | 브라우저 뷰는 `WebContentsView`를 쓴다(`BrowserView`는 Electron 30부터 deprecated). |
 | 런타임 | `node-pty`(대체 어댑터), Herdr CLI(외부 설치) | node-pty는 네이티브 모듈이라 electron-builder 재빌드가 필요하다. |
 | 감시 | `chokidar`, `simple-git` | `.git`, `node_modules`, 빌드 결과물 제외(core의 IGNORED와 같은 목록). |
-| 서버 | Java 26, Spring Boot 4.2.x, Spring WebSocket, MySQL, Docker | 영속성·마이그레이션 도구와 호스팅은 미정 |
+| 서버 | Java 26, Spring Boot 4.2.0, Gradle, Spring Data JPA, Flyway, Spring WebSocket, MySQL, Docker | 호스팅은 미정 |
 | 공통 | `zod`, `typescript`, `vitest`, `eslint` | |
 
 ## 5. 에이전트 런타임: Herdr 어댑터와 node-pty 대체
