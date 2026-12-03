@@ -5,7 +5,7 @@ import { privacyCheck } from '@cadora/core';
 import { teamEventSchema, type TeamEvent } from '@cadora/protocol';
 
 const WINDOW = 30 * 24 * 60 * 60 * 1000;
-type Hold = 'clock_uncertain' | 'expired' | 'rejected';
+type Hold = 'clock_uncertain' | 'expired' | 'rejected' | 'permission';
 type Entry = { event: TeamEvent; createdAt: number | null; hold: Hold | null };
 type State = { version: 1; lastTrustedTime: number | null; entries: Entry[] };
 
@@ -31,7 +31,7 @@ export class OfflineQueue {
     for (const entry of s.entries) {
       if (!entry || !teamEventSchema.safeParse(entry.event).success || privacyCheck(entry.event).some(item => !item.ok) ||
         !(entry.createdAt === null || Number.isSafeInteger(entry.createdAt) && entry.createdAt >= 0) ||
-        ![null, 'clock_uncertain', 'expired', 'rejected'].includes(entry.hold) || ids.has(entry.event.id.toLowerCase())) throw new Error('invalid queue');
+        ![null, 'clock_uncertain', 'expired', 'rejected', 'permission'].includes(entry.hold) || ids.has(entry.event.id.toLowerCase())) throw new Error('invalid queue');
       ids.add(entry.event.id.toLowerCase());
     }
     return s;
@@ -97,6 +97,23 @@ export class OfflineQueue {
     entry.hold = 'rejected';
     this.save(next);
     return true;
+  }
+
+  /** Preserve the head until the same account is authorized and subscribed again. */
+  suspendPermission(accountId: string, teamId: string): void {
+    const next = structuredClone(this.state);
+    const entry = next.entries.find(item => item.event.userId === accountId && item.event.workspaceId === teamId);
+    if (!entry || entry.hold) return;
+    entry.hold = 'permission';
+    this.save(next);
+  }
+
+  resumePermission(accountId: string, teamId: string): void {
+    const next = structuredClone(this.state);
+    const entry = next.entries.find(item => item.event.userId === accountId && item.event.workspaceId === teamId);
+    if (!entry || entry.hold !== 'permission') return;
+    entry.hold = null;
+    this.save(next);
   }
 
   held(accountId: string, teamId: string): { id: string; reason: Hold }[] {

@@ -27,6 +27,7 @@ export class QueuePublisher {
   /** One outstanding event per team; retries require a fresh session after a failure. */
   pump(teamId: string): void {
     if (!this.active || !this.teams.has(teamId) || this.flights.has(teamId) || this.stopped.has(teamId)) return;
+    this.queue.resumePermission(this.accountId, teamId);
     const event = this.queue.next(this.accountId, teamId, this.trustedTime());
     if (!event) return;
     const flight = { rid: randomUUID(), eventId: event.id };
@@ -57,15 +58,28 @@ export class QueuePublisher {
       return;
     }
     const error = serverErrorSchema.safeParse(message);
-    if (!error.success || !error.data.rid) return;
+    if (!error.success) return;
+    if (error.data.code === 'forbidden' && error.data.workspaceId) {
+      this.revoke(error.data.workspaceId);
+      return;
+    }
+    if (!error.data.rid) return;
     const found = [...this.flights].find(([, flight]) => flight.rid === error.data.rid);
     if (!found) return;
     const [teamId, flight] = found;
     this.flights.delete(teamId);
     this.stopped.add(teamId);
-    if (['event_id_conflict', 'privacy_violation', 'forbidden'].includes(error.data.code)) {
+    if (error.data.code === 'forbidden') this.queue.suspendPermission(this.accountId, teamId);
+    if (['event_id_conflict', 'privacy_violation'].includes(error.data.code)) {
       this.queue.reject(this.accountId, teamId, flight.eventId);
     }
+  }
+
+  revoke(teamId: string): void {
+    if (!this.active || !this.teams.has(teamId)) return;
+    this.flights.delete(teamId);
+    this.stopped.add(teamId);
+    this.queue.suspendPermission(this.accountId, teamId);
   }
 
   close(): void {

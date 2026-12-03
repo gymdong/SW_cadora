@@ -63,7 +63,7 @@ it('does not send another account, unsubscribed team, expired event, or uncertai
   expect(queue.held('alice', 'team')[0].reason).toBe('clock_uncertain');
 });
 
-it('stops on send failure and holds permanent server rejection', () => {
+it('stops on send failure and holds authorization loss until a new session', () => {
   const { queue } = setup(); let attempts = 0;
   const failed = new QueuePublisher(queue, 'alice', ['team'], () => 101, () => { attempts++; throw new Error('disconnected'); });
   failed.pump('team'); failed.pump('team'); expect(attempts).toBe(1);
@@ -73,5 +73,40 @@ it('stops on send failure and holds permanent server rejection', () => {
   next.receive({ t: 'error', rid: sent[0].rid, code: 'forbidden', message: 'denied' });
   next.pump('team');
   expect(sent).toHaveLength(1);
+  expect(queue.held('alice', 'team')).toEqual([{ id: ids[0], reason: 'permission' }]);
+  const resumed: { event: { id: string } }[] = [];
+  new QueuePublisher(queue, 'alice', ['team'], () => 103, message => resumed.push(message)).pump('team');
+  expect(resumed.map(item => item.event.id)).toEqual([ids[0]]);
+});
+
+it('stops a team on an unsolicited authorization loss and ignores late ACKs', () => {
+  const { queue } = setup(); const sent: { rid: string }[] = [];
+  const publisher = new QueuePublisher(queue, 'alice', ['team'], () => 101, message => sent.push(message));
+  publisher.pump('team');
+  publisher.receive({ t: 'error', code: 'forbidden', message: 'denied', workspaceId: 'team' });
+  publisher.receive({ t: 'ack', rid: sent[0].rid, eventId: ids[0], seq: '1' });
+  publisher.pump('team');
+  expect(sent).toHaveLength(1);
+  expect(queue.held('alice', 'team')).toEqual([{ id: ids[0], reason: 'permission' }]);
+});
+
+it('keeps permanent content rejection held in a later session', () => {
+  const { queue } = setup(); const sent: { rid: string }[] = [];
+  const publisher = new QueuePublisher(queue, 'alice', ['team'], () => 101, message => sent.push(message));
+  publisher.pump('team');
+  publisher.receive({ t: 'error', rid: sent[0].rid, code: 'event_id_conflict', message: 'conflict' });
+  const later: unknown[] = [];
+  new QueuePublisher(queue, 'alice', ['team'], () => 102, message => later.push(message)).pump('team');
+  expect(later).toEqual([]);
   expect(queue.held('alice', 'team')).toEqual([{ id: ids[0], reason: 'rejected' }]);
+});
+
+it('rechecks expiry after permission is restored on a later process', () => {
+  const { queue, file } = setup();
+  const publisher = new QueuePublisher(queue, 'alice', ['team'], () => 101, () => {});
+  publisher.revoke('team');
+  const reopened = new OfflineQueue(file); const sent: unknown[] = [];
+  new QueuePublisher(reopened, 'alice', ['team'], () => 100 + 30 * 86400000 + 1, message => sent.push(message)).pump('team');
+  expect(sent).toEqual([]);
+  expect(reopened.held('alice', 'team')).toEqual([{ id: ids[0], reason: 'expired' }]);
 });
