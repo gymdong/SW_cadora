@@ -6,6 +6,7 @@
  * - 화면은 앱 이름('vscode' | 'discord')과 워크스페이스 ID만 보낸다. 실행 파일·인자·폴더는 main이 정한다.
  * - 실행 파일은 정해진 설치 위치와, PATH에 있는 VS Code의 bin\code.cmd 옆 Code.exe만 쓴다.
  *   code.cmd(배치 파일)는 cmd.exe를 거쳐야 해서 폴더 이름의 &·%·^ 같은 문자로 명령이 끼어들 수 있다. 그래서 Code.exe를 직접 띄운다.
+ * - macOS: /Applications·~/Applications의 앱 번들만 찾고 /usr/bin/open -a <번들> [폴더]로 연다(셸을 거치지 않는다).
  * - vscode:// · discord:// 주소(프로토콜)로는 열지 않는다. 설치 안 됨 → 공식 다운로드 페이지(고정 주소)만 연다.
  * - 환경변수(launchEnv): 사용자 환경은 그대로 넘기고 Cadora·Electron·Node·npm·VS Code가 남긴 값만 뺀다.
  *   허용 목록(env.ts baseEnv)을 쓰지 않는 이유: Cadora가 VS Code의 첫 인스턴스를 띄우면 VS Code가 닫힐 때까지
@@ -14,7 +15,7 @@
  */
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { statSync } from 'node:fs';
-import { win32 } from 'node:path';
+import { posix, win32 } from 'node:path';
 
 export const EXTERNAL_APPS = ['vscode', 'discord'] as const;
 export type ExternalApp = (typeof EXTERNAL_APPS)[number];
@@ -62,8 +63,24 @@ function envGet(env: NodeJS.ProcessEnv, name: string): string | undefined {
 /** 드라이브 문자나 \\server\share로 시작하는 Windows 전체 경로만 받는다. */
 const isFullWinPath = (p: string) => /^[A-Za-z]:\\/.test(p) || /^\\\\[^\\]+\\[^\\]+/.test(p);
 
-/** VS Code 실행 파일(Code.exe). 정식판 → Insiders 순서, 각각 설치 위치 → PATH 순서로 찾는다. */
+/** macOS: 앱 번들을 /Applications → ~/Applications 순서로 찾는다(HOME은 절대경로일 때만). */
+function findMacBundle(d: FindDeps, names: readonly string[]): string | null {
+  const home = envGet(d.env, 'HOME');
+  const roots = ['/Applications', home && posix.isAbsolute(home) ? posix.join(home, 'Applications') : ''].filter(Boolean);
+  for (const name of names) {
+    for (const r of roots) {
+      const p = posix.join(r, `${name}.app`);
+      if (d.isDir(p)) return p;
+    }
+  }
+  return null;
+}
+
+const OPEN = '/usr/bin/open';
+
+/** VS Code 실행 파일(Windows: Code.exe, macOS: 앱 번들). 정식판 → Insiders 순서, 각각 설치 위치 → PATH 순서로 찾는다. */
 export function findVsCode(d: FindDeps): string | null {
+  if (d.platform === 'darwin') return findMacBundle(d, ['Visual Studio Code', 'Visual Studio Code - Insiders']);
   if (d.platform !== 'win32') return null;
   const local = envGet(d.env, 'LOCALAPPDATA');
   const roots = [local ? win32.join(local, 'Programs') : '', envGet(d.env, 'ProgramFiles') ?? '', envGet(d.env, 'ProgramFiles(x86)') ?? ''].filter((r) => r && isFullWinPath(r));
@@ -91,6 +108,10 @@ export function findVsCode(d: FindDeps): string | null {
 
 /** Discord(정식판 → PTB → Canary). 바탕화면 바로가기와 같은 방법(Update.exe --processStart)으로 띄운다. */
 export function findDiscord(d: FindDeps): LaunchPlan | null {
+  if (d.platform === 'darwin') {
+    const bundle = findMacBundle(d, ['Discord', 'Discord PTB', 'Discord Canary']);
+    return bundle ? { file: OPEN, args: ['-a', bundle], cwd: '/' } : null;
+  }
   if (d.platform !== 'win32') return null;
   const local = envGet(d.env, 'LOCALAPPDATA');
   if (!local || !isFullWinPath(local)) return null;
@@ -111,6 +132,12 @@ export function planLaunch(app: ExternalApp, folder: string | null, d: FindDeps)
   if (app === 'discord') return findDiscord(d);
   const exe = findVsCode(d);
   if (!exe) return null;
+  if (d.platform === 'darwin') {
+    if (folder === null) return { file: OPEN, args: ['-a', exe], cwd: '/' };
+    // 절대경로라 '-'로 시작할 수 없다(open이 옵션으로 읽지 않는다).
+    if (!posix.isAbsolute(folder) || !d.isDir(folder)) throw new Error('워크스페이스 폴더를 찾지 못했어요. 폴더가 옮겨졌거나 지워졌는지 확인해 주세요.');
+    return { file: OPEN, args: ['-a', exe, folder], cwd: folder };
+  }
   if (folder === null) return { file: exe, args: [], cwd: win32.dirname(exe) };
   // 전체 경로라 '-'로 시작할 수 없다(Code.exe가 옵션으로 읽지 않는다).
   if (!isFullWinPath(folder) || !d.isDir(folder)) throw new Error('워크스페이스 폴더를 찾지 못했어요. 폴더가 옮겨졌거나 지워졌는지 확인해 주세요.');

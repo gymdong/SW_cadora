@@ -57,6 +57,33 @@ describe('외부 앱 찾기(VS Code · Discord)', () => {
     expect(() => planLaunch('vscode', '--inspect=9229', deps([USER_CODE], {}, ['--inspect=9229']))).toThrow('폴더');
     expect(planLaunch('vscode', folder, deps([], {}, [folder]))).toBeNull();
   });
+
+  it('macOS: /Applications → ~/Applications의 앱 번들을 셸 없이 /usr/bin/open -a로 연다', () => {
+    const mac = (dirs: string[], env: NodeJS.ProcessEnv = { HOME: '/Users/student' }): FindDeps => {
+      const d = new Set(dirs);
+      return { env, platform: 'darwin', isFile: () => false, isDir: (p) => d.has(p) };
+    };
+    const CODE = '/Applications/Visual Studio Code.app';
+    const USER_INSIDERS = '/Users/student/Applications/Visual Studio Code - Insiders.app';
+    expect(findVsCode(mac([CODE]))).toBe(CODE);
+    expect(findVsCode(mac([USER_INSIDERS]))).toBe(USER_INSIDERS);
+    expect(findVsCode(mac([USER_INSIDERS, CODE]))).toBe(CODE);
+    expect(findVsCode(mac([]))).toBeNull();
+    // HOME이 절대경로가 아니면 ~/Applications는 찾지 않는다
+    expect(findVsCode(mac(['relative/Applications/Visual Studio Code.app'], { HOME: 'relative' }))).toBeNull();
+    expect(findDiscord(mac(['/Applications/Discord.app']))).toEqual({ file: '/usr/bin/open', args: ['-a', '/Applications/Discord.app'], cwd: '/' });
+    expect(findDiscord(mac(['/Applications/Discord PTB.app']))?.args).toEqual(['-a', '/Applications/Discord PTB.app']);
+    expect(findDiscord(mac([]))).toBeNull();
+
+    const folder = '/Users/student/Documents/Cadora/알고리즘 & 과제 $(id) `x`';
+    expect(planLaunch('vscode', folder, mac([CODE, folder]))).toEqual({ file: '/usr/bin/open', args: ['-a', CODE, folder], cwd: folder });
+    expect(planLaunch('vscode', null, mac([CODE]))).toEqual({ file: '/usr/bin/open', args: ['-a', CODE], cwd: '/' });
+    expect(() => planLaunch('vscode', folder, mac([CODE]))).toThrow('폴더');
+    expect(() => planLaunch('vscode', '-n', mac([CODE, '-n']))).toThrow('폴더');
+    expect(planLaunch('vscode', folder, mac([folder]))).toBeNull();
+    // 다른 OS(Linux)는 아직 찾지 않는다
+    expect(findVsCode({ ...mac([CODE]), platform: 'linux' })).toBeNull();
+  });
 });
 
 describe('외부 앱 환경변수', () => {

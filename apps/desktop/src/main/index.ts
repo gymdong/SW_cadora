@@ -12,6 +12,7 @@ import { emit, setEventTarget } from './events';
 import { HookReceiver } from './hooks';
 import { registerIpc } from './ipc';
 import { isAllowedAppNavigation, isAppSenderUrl, isExternalHttpUrl } from './security';
+import { fixPathFromLoginShell } from './shell-path';
 import { TerminalManager } from './terminals';
 import { ProjectWatcher } from './watcher';
 import { WorkspaceManager } from './workspaces';
@@ -98,6 +99,9 @@ let cleanup: (() => Promise<void>) | null = null;
 let quitting = false;
 
 void app.whenReady().then(async () => {
+  // macOS: Finder로 켠 앱은 최소 PATH만 받아 claude·node를 못 찾는다. 로그인 셸의 PATH만 읽어 보충한다(shell-path.ts).
+  // 창을 띄우는 동안 같이 진행하고, 에이전트(claude)를 찾기 전에 기다린다.
+  const pathReady = fixPathFromLoginShell().catch(() => false);
   // 앱 화면(기본 세션)은 카메라·위치·알림 같은 권한이 필요 없다. 터미널 복사용 클립보드 쓰기만 허용한다.
   const APP_PERMISSIONS = new Set(['clipboard-sanitized-write']);
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(APP_PERMISSIONS.has(permission)));
@@ -105,7 +109,12 @@ void app.whenReady().then(async () => {
 
   // 배포 빌드에는 기본 메뉴를 두지 않는다: 숨은 메뉴의 단축키로 개발자 도구(Ctrl+Shift+I)를 열거나
   // 앱 화면을 새로고침(Ctrl+R)·확대하지 못하게 한다. 개발 중(npm run dev)에는 기본 메뉴를 그대로 쓴다.
-  if (app.isPackaged) Menu.setApplicationMenu(null);
+  // macOS는 메뉴가 없으면 Cmd+C·V·Z·A·Q도 동작하지 않는다. 앱·편집·창 메뉴만 둔다(새로고침·개발자 도구가 있는 보기 메뉴는 넣지 않는다).
+  if (app.isPackaged) {
+    Menu.setApplicationMenu(
+      process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null,
+    );
+  }
 
   const win = createMainWindow();
   setEventTarget(win.webContents);
@@ -130,6 +139,7 @@ void app.whenReady().then(async () => {
     if (!workspaces.has(e.wsId)) return;
     watcher.fromHook(e.wsId, workspaces.get(e.wsId).localPath, e.runId, e.signal);
   });
+  await pathReady;
   await agents.detect();
   for (const w of workspaces.all()) void watcher.watch(w.id, w.localPath, w.downloadDir).catch(() => undefined);
 

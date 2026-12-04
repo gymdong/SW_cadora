@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process';
 import * as pty from 'node-pty';
 import type { TerminalInfo } from '../shared/bridge';
 import { emit } from './events';
+import { userShell } from './shell-path';
 import { newId } from './workspaces';
 
 const BACKLOG_LIMIT = 200_000;
@@ -36,7 +37,7 @@ export interface SpawnSpec {
 
 export function defaultShell(): { file: string; args: string[] } {
   if (process.platform === 'win32') return { file: 'powershell.exe', args: ['-NoLogo'] };
-  return { file: process.env['SHELL'] || '/bin/bash', args: ['-l'] };
+  return { file: userShell() ?? '/bin/bash', args: ['-l'] };
 }
 
 export function killTree(pid: number): Promise<void> {

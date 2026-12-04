@@ -10,14 +10,18 @@ const ALLOW = [
   'ProgramW6432', 'CommonProgramFiles', 'CommonProgramFiles(x86)', 'PSModulePath', 'SystemDrive', 'COMPUTERNAME',
   'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS', 'LANG', 'LC_ALL', 'TERM', 'SHELL', 'USER', 'LOGNAME',
   'XDG_RUNTIME_DIR', 'DISPLAY', 'WAYLAND_DISPLAY',
+  // macOS: 사용자별 임시 폴더와 문자 인코딩
+  'TMPDIR', 'LC_CTYPE',
 ];
 const ALLOW_LOWER = new Set(ALLOW.map((k) => k.toLowerCase()));
 
-export function baseEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function baseEnv(source: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(source)) {
     if (typeof v === 'string' && ALLOW_LOWER.has(k.toLowerCase())) out[k] = v;
   }
+  // macOS: Finder로 켠 앱에는 LANG이 없어서 셸·Claude Code가 C 로캘(ASCII)로 뜨고 한글이 깨진다. 터미널 앱처럼 UTF-8을 정해 준다.
+  if (platform === 'darwin' && !out['LANG'] && !out['LC_ALL'] && !out['LC_CTYPE']) out['LANG'] = 'en_US.UTF-8';
   out['TERM'] = out['TERM'] || 'xterm-256color';
   out['COLORTERM'] = 'truecolor';
   return out;
