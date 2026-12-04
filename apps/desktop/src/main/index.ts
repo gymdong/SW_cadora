@@ -6,7 +6,7 @@ import { AppLauncher } from './apps';
 import { AuthService } from './auth';
 import { AuthBackend } from './auth-backend';
 import { authStore } from './auth-store';
-import { BrowserManager } from './browser';
+import { BROWSER_CLEANUP_FILE, BrowserManager, removeLeftoverBrowserData } from './browser';
 import { browserShortcut } from './browser-keys';
 import { guardExeLookup } from './env';
 import { emit, setEventTarget } from './events';
@@ -125,7 +125,10 @@ void app.whenReady().then(async () => {
   setEventTarget(win.webContents);
 
   const workspaces = new WorkspaceManager();
-  const browser = new BrowserManager(win, workspaces);
+  const profileRoot = join(app.getPath('userData'), 'browser-profiles');
+  // 지난번에 지운 워크스페이스의 세션·프로필 폴더 중 잠겨서 남은 것을 지운다(그 세션은 아직 아무도 열지 않았다).
+  void removeLeftoverBrowserData(app.getPath('userData'), profileRoot, (id) => workspaces.has(id));
+  const browser = new BrowserManager(win, workspaces, join(app.getPath('userData'), BROWSER_CLEANUP_FILE));
   // 앱 화면에 초점이 있을 때: F11은 웹페이지만 보기, Ctrl +/−/0은 보이는 웹페이지 확대.
   // 앱 화면 자체는 확대하지 않는다(확대하면 화면 좌표와 웹 뷰 자리가 어긋난다).
   win.webContents.on('before-input-event', (event, input) => {
@@ -178,7 +181,7 @@ void app.whenReady().then(async () => {
     auth,
     backend,
     apps: new AppLauncher(),
-    profileRoot: join(app.getPath('userData'), 'browser-profiles'),
+    profileRoot,
     isAppUrl: (url) => isAppSenderUrl(url, devServerUrl, rendererFileUrl),
   });
   loadApp(win);

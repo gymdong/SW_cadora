@@ -15,6 +15,7 @@ import { launchEnv } from './apps';
 import { browserShortcut, nextZoom, type ZoomDir } from './browser-keys';
 import { DownloadPaths, sanitizeFileName } from './download-path';
 import { emit } from './events';
+import { readJson, writeJsonAtomic } from './store';
 import { isExternalHttpUrl, normalizeUrlInput } from './security';
 import { newId, type StoredTab, type WorkspaceManager } from './workspaces';
 
@@ -35,6 +36,31 @@ const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen'])
 /** 워크스페이스마다 동시에 열 수 있는 팝업 창(로그인 창 등). 넘으면 더 열지 않는다(창이 끝없이 뜨는 페이지 대비). */
 export const MAX_POPUPS_PER_WORKSPACE = 5;
 
+const WS_ID = /^ws_[a-f0-9]{12}$/;
+/** 지우지 못한(앱이 켜져 있는 동안 잠겨 있던) 세션·프로필 폴더의 워크스페이스 ID 목록. 다음 앱 시작 때 지운다. */
+export const BROWSER_CLEANUP_FILE = 'browser-cleanup.json';
+
+/**
+ * 앱 시작 때: 지난번에 워크스페이스를 지우면서 다 지우지 못한 세션 폴더(Partitions/<ID>)와 Edge 프로필 폴더를 지운다.
+ * 지울 때 기록해 둔 ID만 지우고, 같은 ID의 워크스페이스가 있으면 건드리지 않는다. 그 세션을 아직 아무도 열지 않았을 때 부른다.
+ */
+export async function removeLeftoverBrowserData(userData: string, profileRoot: string, isLive: (wsId: string) => boolean): Promise<void> {
+  const file = join(userData, BROWSER_CLEANUP_FILE);
+  const ids = readJson<unknown>(file, []);
+  if (!Array.isArray(ids) || !ids.length) return;
+  const left: string[] = [];
+  for (const id of ids) {
+    if (typeof id !== 'string' || !WS_ID.test(id) || isLive(id)) continue;
+    for (const dir of [join(userData, 'Partitions', id), join(profileRoot, id)]) await rm(dir, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
+    if (existsSync(join(userData, 'Partitions', id)) || existsSync(join(profileRoot, id))) left.push(id);
+  }
+  try {
+    writeJsonAtomic(file, left);
+  } catch {
+    /* 다음 시작 때 다시 시도한다 */
+  }
+}
+
 
 export class BrowserManager {
   private readonly ws = new Map<string, WsBrowser>();
@@ -49,6 +75,8 @@ export class BrowserManager {
   constructor(
     private readonly win: BrowserWindow,
     private readonly workspaces: WorkspaceManager,
+    /** 지우지 못한 폴더를 기록할 파일(removeLeftoverBrowserData). 없으면 기록하지 않는다. */
+    private readonly cleanupFile: string | null = null,
   ) {}
 
   private state(wsId: string): WsBrowser {
@@ -418,6 +446,16 @@ export class BrowserManager {
     if (sessionDir && basename(dirname(sessionDir)).toLowerCase() === 'partitions' && basename(sessionDir).toLowerCase() === wsId.toLowerCase()) dirs.push(sessionDir);
     if (profileRoot && /^ws_[a-z0-9]+$/i.test(wsId)) dirs.push(join(profileRoot, wsId));
     for (const dir of dirs) await rm(dir, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
+    // 세션이 열려 있는 동안에는 쿠키·저장소 파일이 잠겨 일부가 남는다. 다음 앱 시작 때 마저 지운다.
+    if (this.cleanupFile && dirs.some((d) => existsSync(d)) && WS_ID.test(wsId)) {
+      try {
+        const ids = readJson<unknown>(this.cleanupFile, []);
+        const list = Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : [];
+        if (!list.includes(wsId)) writeJsonAtomic(this.cleanupFile, [...list, wsId]);
+      } catch {
+        /* 기록하지 못해도 삭제는 끝난 것으로 본다 */
+      }
+    }
   }
 
   /** 앱을 닫을 때: 저장을 마치고 팝업 창을 닫는다(앱 창이 닫혀도 팝업 때문에 앱이 남지 않게). */
