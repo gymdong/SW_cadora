@@ -11,7 +11,8 @@ public final class PrivacyCheck {
     private static final Pattern PROMPT = Pattern.compile("\"prompt\":");
     private static final Pattern ABSOLUTE_PATH = Pattern.compile("(?:^|[^A-Za-z0-9+.-])[A-Za-z]:(\\\\\\\\|/)|/Users/|/home/");
     // 사용자·비밀번호 칸은 '/'를 넘지 않는다(RFC 3986 userinfo). 그래서 긴 입력에서도 입력 길이에 비례해 끝난다.
-    private static final Pattern SECRET = Pattern.compile("\\bsk-[A-Za-z0-9_-]{8,}|\\bghp_[A-Za-z0-9]{10,}|://[^:\\s/@\"]++:[^@\\s\"/]++@");
+    private static final String JS_EXTRA_WHITESPACE = "\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}";
+    private static final Pattern SECRET = Pattern.compile("\\bsk-[A-Za-z0-9_-]{8,}|\\bghp_[A-Za-z0-9]{10,}|://[^:\\s" + JS_EXTRA_WHITESPACE + "/@\"]++:[^@\\s" + JS_EXTRA_WHITESPACE + "\"/]++@");
     private static final Pattern COOKIE = Pattern.compile("cookie", Pattern.CASE_INSENSITIVE);
     // 같은 문자 연속 구간의 첫 글자에서만 시작해 긴 연속 입력에서도 입력 길이에 비례해 끝난다.
     private static final Pattern EMAIL = Pattern.compile("(?<![\\w.+-])[\\w.+-]++@[\\w-]++\\.[a-z]{2,}", Pattern.CASE_INSENSITIVE);

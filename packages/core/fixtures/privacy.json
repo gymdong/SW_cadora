@@ -11,5 +11,7 @@
   {"name":"cookie","payload":{"cookie":"example"},"rejected":["쿠키 · 이메일"]},
   {"name":"credential URL with colon in password","payload":{"url":"mysql://alice:pa:ss@db"},"rejected":["토큰 · 비밀값"]},
   {"name":"port then @ in path is not a credential","payload":{"url":"https://social.example:8443/@alice"},"rejected":[]},
-  {"name":"email inside text","payload":{"detail":"contact alice.b+tag@example.co.kr now"},"rejected":["쿠키 · 이메일"]}
+  {"name":"email inside text","payload":{"detail":"contact alice.b+tag@example.co.kr now"},"rejected":["쿠키 · 이메일"]},
+  {"name":"token after non-ASCII letter","payload":{"detail":"한sk-12345678"},"rejected":["토큰 · 비밀값"]},
+  {"name":"credential URL with nonbreaking space","payload":{"url":"mysql://alice:pass word@db"},"rejected":[]}
 ]
