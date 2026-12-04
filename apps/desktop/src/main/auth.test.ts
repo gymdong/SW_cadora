@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AuthService, isGithubVerificationUri, parseServerUrl, safeAvatarUrl } from './auth';
+import { AuthService, guideFor, isGithubVerificationUri, NAME_MAX, networkError, parseServerUrl, safeAvatarUrl } from './auth';
 import type { AuthStatus } from '../shared/bridge';
 
 const BASE = 'http://127.0.0.1:4000/v1';
@@ -191,13 +191,77 @@ describe('Device Flow 로그인', () => {
     expect(none.serverState).toBe('needs_client_id');
     await expect(none.login()).rejects.toMatchObject({ code: 'client_id_missing', message: expect.stringContaining('Client ID') });
     const provider = setup({
-      'POST /auth/github/device': () => ({ status: 503, body: { error: { code: 'provider_unavailable', message: 'Device Flow가 꺼져 있어요' } } }),
+      'POST /auth/github/device': () => ({
+        status: 503,
+        body: { error: { code: 'provider_unavailable', message: 'Device Flow가 꺼져 있어요', details: { reason: 'not_configured' } } },
+      }),
     });
     // 서버 원문(영어일 수 있음) 대신 할 일을 알려 준다: 관리자 설정을 기다리거나 로그인 없이 쓰기
     const err = await provider.auth.login().catch((e: unknown) => e);
     expect(err).toMatchObject({ code: 'provider_unavailable', message: expect.stringContaining('로그인 없이 이 PC 기능만 쓰기') });
     expect((err as Error).message).not.toContain('provider_unavailable');
     expect((err as Error).message).not.toContain('Device Flow가 꺼져 있어요');
+  });
+
+  it('서버 계약의 오류를 안내 문구로 바꾼다(요청 제한·GitHub 연결 문제)', async () => {
+    const limited = setup({ 'POST /auth/github/device': () => ({ status: 429, body: { error: { code: 'rate_limited', details: { retryAfterSeconds: 42 } } } }) });
+    await expect(limited.auth.login()).rejects.toMatchObject({ code: 'rate_limited', message: '로그인 요청이 많아요. 42초 뒤에 다시 시도해 주세요.' });
+    // 프록시가 돌려준 429(본문이 계약과 다름)도 같은 안내
+    const proxy = setup({ 'POST /auth/github/device': () => ({ status: 429, body: '<html>Too Many Requests</html>' }) });
+    await expect(proxy.auth.login()).rejects.toMatchObject({ code: 'rate_limited', message: '로그인 요청이 많아요. 잠시 후 다시 시도해 주세요.' });
+    const github = setup({ 'POST /auth/github/device': () => ({ status: 503, body: { error: { code: 'provider_unavailable', message: 'GitHub 502' } } }) });
+    await expect(github.auth.login()).rejects.toMatchObject({ code: 'provider_unavailable', message: 'GitHub에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.' });
+    expect(guideFor('provider_unavailable', { reason: 'not_configured' })).toContain('아직 설정되지 않았어요');
+    expect(guideFor('rate_limited', { retryAfterSeconds: 'x' })).toBe('로그인 요청이 많아요. 잠시 후 다시 시도해 주세요.');
+    expect(guideFor('unknown_code')).toBeNull();
+    for (const t of [limited, proxy, github]) expect(t.polls()).toBe(0);
+  });
+
+  it('팀 서버에 등록되지 않은 GitHub 계정(403 account_not_allowed)이면 안내하고 더 묻지 않는다', async () => {
+    const t = setup({
+      'POST /auth/github/device': () => ({ status: 200, body: DEVICE }),
+      'POST /auth/github/poll': () => ({ status: 403, body: { error: { code: 'account_not_allowed', message: 'not in allowlist' } } }),
+    });
+    await t.auth.login();
+    await vi.waitFor(() => expect(t.auth.status).toBe('denied'));
+    expect(t.statuses.at(-1)).toEqual(['denied', '이 팀 서버에 등록된 GitHub 계정이 아니에요. 팀장에게 추가를 요청하세요.']);
+    expect(t.polls()).toBe(1);
+    expect(t.saved).toEqual([]);
+  });
+
+  it('이름이 아주 길어도 로그인은 되고, 화면에는 100자(코드 포인트)까지만 보인다', async () => {
+    const long = '가'.repeat(150) + '😀'.repeat(150);
+    const t = setup({
+      'POST /auth/github/device': () => ({ status: 200, body: DEVICE }),
+      'POST /auth/github/poll': () => ({ status: 200, body: { accessToken: 'at-1', refreshToken: 'rt-1', user: { ...USER, displayName: long } } }),
+      'GET /me': (_b, a) => (a === 'Bearer at-1' ? { status: 200, body: { ...ME, displayName: long, workspaces: [{ id: 'w1', name: 'x'.repeat(500), role: 'MEMBER' }] } } : { status: 401 }),
+    });
+    await t.auth.login();
+    await vi.waitFor(() => expect(t.auth.status).toBe('authenticated'));
+    const me = await t.auth.me();
+    expect(Array.from(me?.displayName ?? '')).toHaveLength(NAME_MAX);
+    expect(me?.displayName).toBe('가'.repeat(100));
+    expect(me?.workspaces[0]?.name).toHaveLength(200);
+  });
+
+  it('로그인되어 있는데 다시 로그인하면, 이전 로그인은 서버에서 끝낸다(best-effort)', async () => {
+    const t = setup(
+      {
+        'POST /auth/refresh': (b) => (b?.['refreshToken'] === 'rt-old' ? { status: 200, body: { accessToken: 'at-old2', refreshToken: 'rt-old2' } } : { status: 401 }),
+        'GET /me': (_b, a) => (a === 'Bearer at-old2' || a === 'Bearer at-new' ? { status: 200, body: ME } : { status: 401 }),
+        'POST /auth/github/device': () => ({ status: 200, body: DEVICE }),
+        'POST /auth/github/poll': () => loginDone('at-new', 'rt-new'),
+        'POST /auth/logout': () => ({ status: 204 }),
+      },
+      { stored: 'rt-old' },
+    );
+    await t.auth.init();
+    expect(t.auth.status).toBe('authenticated');
+    await t.auth.login();
+    await vi.waitFor(() => expect(t.srv.calls.some((c) => c.path === '/auth/logout')).toBe(true));
+    expect(t.srv.calls.find((c) => c.path === '/auth/logout')).toMatchObject({ body: { refreshToken: 'rt-old2' }, auth: 'Bearer at-old2' });
+    await vi.waitFor(() => expect(t.auth.status).toBe('authenticated'));
+    expect(t.saved.at(-1)).toBe('rt-new');
   });
 });
 
@@ -242,11 +306,110 @@ describe('세션 유지와 갱신', () => {
     expect(t.saved).toEqual(['rt-2']);
   });
 
-  it('갱신 응답을 잃으면(요청은 나갔을 수 있음) 다시 로그인하게 한다', async () => {
-    const t = setup({ 'POST /auth/refresh': () => new Error('timeout') }, { stored: 'rt-old' });
+  it('갱신 응답을 잃어도(시간 초과·인증서·알 수 없는 응답) 토큰을 지우지 않고, 서버가 401을 줄 때만 지운다', async () => {
+    // 응답을 잃은 사이 서버가 이미 토큰을 바꿨다면: 다음 갱신에서 서버가 재사용을 알아채고 401을 준다(§6.3).
+    const replies: Reply[] = [
+      new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+      new Error('net::ERR_CERT_AUTHORITY_INVALID'),
+      { status: 200, body: '<html>wifi login</html>' },
+      { status: 502, body: '<html>Bad Gateway</html>' },
+      { status: 401, body: { error: { code: 'unauthenticated' } } },
+    ];
+    const t = setup({ 'POST /auth/refresh': () => replies.shift() ?? { status: 500 } }, { stored: 'rt-old' });
     await t.auth.init();
+    expect(t.auth.status).toBe('logged_out');
+    await expect(t.auth.me()).rejects.toMatchObject({ code: 'tls', message: expect.stringContaining('인증서') });
+    await expect(t.auth.me()).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(t.auth.me()).rejects.toMatchObject({ code: 'http_502' });
+    expect(t.saved).toEqual([]);
+    expect(t.statuses).toEqual([]);
+    expect(await t.auth.me()).toBeNull();
     expect(t.auth.status).toBe('expired');
     expect(t.saved).toEqual([null]);
+    for (const c of t.srv.calls) expect(c.body?.['refreshToken']).toBe('rt-old');
+  });
+
+  it('갱신이 403이면 토큰을 지우지 않고 이유를 알린다', async () => {
+    const t = setup({ 'POST /auth/refresh': () => ({ status: 403, body: { error: { code: 'account_not_allowed' } } }) }, { stored: 'rt-old' });
+    await t.auth.init();
+    await expect(t.auth.me()).rejects.toMatchObject({ code: 'account_not_allowed', message: expect.stringContaining('팀장에게') });
+    expect(t.saved).toEqual([]);
+    expect(t.auth.status).toBe('logged_out');
+  });
+
+  it('Electron net.fetch 오류(net::ERR_…)도 연결 실패로 알아본다', () => {
+    expect(networkError(BASE, new Error('net::ERR_CONNECTION_REFUSED'))).toMatchObject({ code: 'server_unreachable', message: expect.stringContaining('127.0.0.1:4000') });
+    expect(networkError(BASE, new Error('net::ERR_NAME_NOT_RESOLVED'))).toMatchObject({ code: 'server_unreachable' });
+    expect(networkError(BASE, new Error('net::ERR_INTERNET_DISCONNECTED'))).toMatchObject({ code: 'server_unreachable' });
+    expect(networkError(BASE, new Error('net::ERR_CERT_DATE_INVALID'))).toMatchObject({ code: 'tls' });
+    expect(networkError(BASE, new Error('net::ERR_CONNECTION_RESET'))).toMatchObject({ code: 'network' });
+    expect(networkError(BASE, refused())).toMatchObject({ code: 'server_unreachable' });
+  });
+
+  it('로그인한 상태에서 access token이 거부되면(401) 한 번만 갱신하고, 갱신도 401이면 로그인 화면으로 보낸다', async () => {
+    let refreshOk = true;
+    const t = setup(
+      {
+        'POST /auth/refresh': () => (refreshOk ? { status: 200, body: { accessToken: 'at-2', refreshToken: 'rt-2' } } : { status: 401, body: { error: { code: 'unauthenticated' } } }),
+        'GET /me': (_b, a) => (refreshOk && a === 'Bearer at-2' ? { status: 200, body: ME } : { status: 401, body: { error: { code: 'unauthenticated' } } }),
+      },
+      { stored: 'rt-old' },
+    );
+    await t.auth.init();
+    expect(t.auth.status).toBe('authenticated');
+    refreshOk = false; // 다른 기기에서 로그아웃: 이 세션의 토큰이 모두 폐기됨
+    const before = t.srv.calls.filter((c) => c.path === '/auth/refresh').length;
+    expect(await t.auth.me()).toBeNull();
+    expect(t.srv.calls.filter((c) => c.path === '/auth/refresh').length - before).toBe(1);
+    expect(t.auth.status).toBe('expired');
+    expect(t.saved.at(-1)).toBeNull();
+  });
+
+  it('갱신을 기다리는 사이 로그아웃하면, 늦게 온 새 토큰으로 로그인을 되살리지 않는다', async () => {
+    let release: (r: Reply) => void = () => undefined;
+    let hold = false;
+    const t = setup(
+      {
+        'POST /auth/refresh': () => (hold ? new Promise<Reply>((r) => (release = r)) : { status: 200, body: { accessToken: 'at-2', refreshToken: 'rt-2' } }),
+        'GET /me': (_b, a) => (!hold && a === 'Bearer at-2' ? { status: 200, body: ME } : { status: 401 }),
+        'POST /auth/logout': () => ({ status: 204 }),
+      },
+      { stored: 'rt-old' },
+    );
+    await t.auth.init();
+    hold = true; // 서버가 at-2를 거부 → 앱이 갱신을 보내고, 그 응답이 로그아웃보다 늦게 온다
+    const pendingMe = t.auth.me();
+    await vi.waitFor(() => expect(t.srv.calls.filter((c) => c.path === '/auth/refresh')).toHaveLength(2));
+    await t.auth.logout();
+    expect(t.srv.calls.find((c) => c.path === '/auth/logout')).toMatchObject({ body: { refreshToken: 'rt-2' }, auth: 'Bearer at-2' });
+    release({ status: 200, body: { accessToken: 'at-late', refreshToken: 'rt-late' } });
+    expect(await pendingMe).toBeNull();
+    expect(t.auth.status).toBe('logged_out');
+    expect(t.saved).not.toContain('rt-late');
+    expect(t.saved.at(-1)).toBeNull();
+    expect(await t.auth.me()).toBeNull();
+  });
+
+  it('내 정보를 기다리는 사이 로그아웃하면, 늦게 온 응답으로 로그인 상태가 되지 않는다', async () => {
+    let release: (r: Reply) => void = () => undefined;
+    let slow = false;
+    const t = setup(
+      {
+        'POST /auth/refresh': () => ({ status: 200, body: { accessToken: 'at-2', refreshToken: 'rt-2' } }),
+        'GET /me': () => (slow ? new Promise<Reply>((r) => (release = r)) : { status: 200, body: ME }),
+        'POST /auth/logout': () => ({ status: 204 }),
+      },
+      { stored: 'rt-old' },
+    );
+    await t.auth.init();
+    slow = true;
+    const pendingMe = t.auth.me();
+    await vi.waitFor(() => expect(t.srv.calls.filter((c) => c.path === '/me')).toHaveLength(2));
+    await t.auth.logout();
+    release({ status: 200, body: ME });
+    expect(await pendingMe).toBeNull();
+    expect(t.auth.status).toBe('logged_out');
+    expect(t.statuses.at(-1)?.[0]).toBe('logged_out');
   });
 
   it('동시에 401을 받아도 갱신 요청은 하나만 보낸다', async () => {

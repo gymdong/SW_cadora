@@ -6,7 +6,12 @@
  * - 기기 코드·토큰은 로그와 오류 메시지에 넣지 않는다(§7.1).
  * - 서버 주소는 https만 쓴다. 개발용 http는 이 PC(loopback)만 허용한다.
  * - 서버가 준 로그인 주소는 https://github.com 일 때만 연다(서버가 아무 주소나 열게 하지 않는다).
- * - electron을 import하지 않는다. safeStorage·shell은 index.ts가 넣어 주고, 단위 테스트는 가짜를 넣는다.
+ * - electron을 import하지 않는다. safeStorage·shell·net.fetch는 index.ts가 넣어 주고, 단위 테스트는 가짜를 넣는다.
+ *   net.fetch는 Chromium 네트워크를 써서 시스템 프록시와 Windows 인증서 저장소를 따른다(학교·회사 네트워크).
+ * - 저장한 refresh token은 서버가 401로 "더는 쓸 수 없다"고 답할 때만 지운다. 연결 실패·시간 초과·인증서 오류·
+ *   알 수 없는 응답이면 그대로 두고 다음에 다시 시도한다. 응답만 잃어서 서버가 이미 토큰을 바꿨다면,
+ *   다음 갱신에서 서버가 재사용을 알아채고 401을 주므로 그때 지운다(§6.3).
+ * - 기다리는 사이 로그아웃했거나 다른 계정으로 로그인했으면, 늦게 온 응답은 버린다(지운 로그인을 되살리지 않게).
  */
 import { z } from 'zod';
 import type { AuthStatus, LoginStart, Me } from '../shared/bridge';
@@ -49,9 +54,32 @@ export function safeAvatarUrl(raw: string | null | undefined): string | null {
   }
 }
 
-/** 사용자가 할 일이 정해진 서버 오류 코드(API.md §1.1): 서버 원문 대신 이 안내를 보여 준다. */
-const GUIDE: Record<string, string> = {
-  provider_unavailable: '팀 서버에 GitHub 로그인이 아직 설정되지 않았어요. 설정될 때까지는 아래 "로그인 없이 이 PC 기능만 쓰기"로 사용할 수 있어요.',
+const NOT_CONFIGURED = '팀 서버에 GitHub 로그인이 아직 설정되지 않았어요. 설정될 때까지는 아래 "로그인 없이 이 PC 기능만 쓰기"로 사용할 수 있어요.';
+const ACCOUNT_NOT_ALLOWED = '이 팀 서버에 등록된 GitHub 계정이 아니에요. 팀장에게 추가를 요청하세요.';
+
+/**
+ * 사용자가 할 일이 정해진 서버 오류(API.md §1.1): 서버 원문(영어일 수 있음) 대신 이 안내를 보여 준다. 없으면 null.
+ * - rate_limited(429): details.retryAfterSeconds초 뒤에 다시
+ * - provider_unavailable(503): details.reason이 not_configured면 아직 설정 전, 아니면 GitHub 연결 문제
+ * - account_not_allowed(403): 팀 서버 허용 목록에 없는 GitHub 계정
+ */
+export function guideFor(code: string, details?: Record<string, unknown>): string | null {
+  if (code === 'rate_limited') {
+    const s = Number(details?.['retryAfterSeconds']);
+    return Number.isFinite(s) && s > 0
+      ? `로그인 요청이 많아요. ${Math.ceil(Math.min(s, 86_400))}초 뒤에 다시 시도해 주세요.`
+      : '로그인 요청이 많아요. 잠시 후 다시 시도해 주세요.';
+  }
+  if (code === 'provider_unavailable') return details?.['reason'] === 'not_configured' ? NOT_CONFIGURED : 'GitHub에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.';
+  if (code === 'account_not_allowed') return ACCOUNT_NOT_ALLOWED;
+  return null;
+}
+
+/** 서버는 이름을 100자(코드 포인트)로 자른다. 더 긴 값이 와도 로그인을 실패시키지 않고 화면용으로 자른다. */
+export const NAME_MAX = 100;
+const clip = (s: string, max: number) => {
+  const chars = Array.from(s);
+  return chars.length > max ? chars.slice(0, max).join('') : s;
 };
 
 export class AuthError extends Error {
@@ -65,9 +93,9 @@ export class AuthError extends Error {
 }
 
 const Str = (max: number) => z.string().min(1).max(max);
-const UserSchema = z.object({ id: Str(128), displayName: z.string().max(200), avatarUrl: z.string().max(2048).nullable() });
+const UserSchema = z.object({ id: Str(128), displayName: z.string().transform((s) => clip(s, NAME_MAX)), avatarUrl: z.string().max(2048).nullable() });
 const MeSchema = UserSchema.extend({
-  workspaces: z.array(z.object({ id: Str(128), name: z.string().max(200), role: z.enum(['LEADER', 'MEMBER', 'VIEWER']) })).max(500),
+  workspaces: z.array(z.object({ id: Str(128), name: z.string().transform((s) => clip(s, 200)), role: z.enum(['LEADER', 'MEMBER', 'VIEWER']) })).max(500),
   /** 데모 확장: 첫 로그인 뒤 가입 마무리(이름 확인·공유 범위 동의)가 남았는지. 없으면 false로 본다. */
   needsSignup: z.boolean().optional(),
 });
@@ -94,8 +122,30 @@ function errorOf(data: unknown): { code?: string; message?: string; details?: Re
   return p.success ? p.data.error : {};
 }
 
-/** 요청이 서버에 닿지 않은 연결 오류(이때는 refresh token이 그대로 유효하다). */
+/** 요청이 서버에 닿지 않은 연결 오류. Node fetch는 cause.code로, Electron net.fetch는 "net::ERR_…" 메시지로 알려 준다. */
 const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH']);
+const NOT_SENT_NET =
+  /^net::ERR_(CONNECTION_REFUSED|CONNECTION_TIMED_OUT|NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|ADDRESS_UNREACHABLE|ADDRESS_INVALID|INTERNET_DISCONNECTED|NETWORK_ACCESS_DENIED|PROXY_CONNECTION_FAILED)\b/;
+const TLS_NET = /^net::ERR_(CERT_|SSL_|BAD_SSL_)/;
+
+/** fetch 실패를 화면에 보여 줄 오류로 바꾼다. 어느 경우든 저장한 로그인은 지우지 않는다. */
+export function networkError(base: string, err: unknown): AuthError {
+  const code = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
+  const msg = err instanceof Error ? err.message : '';
+  let host = '';
+  try {
+    host = new URL(base).host;
+  } catch {
+    /* 주소는 parseServerUrl로 검사한 값이다 */
+  }
+  if ((typeof code === 'string' && NOT_SENT.has(code)) || NOT_SENT_NET.test(msg)) {
+    return new AuthError('server_unreachable', `Cadora 서버(${host})에 연결할 수 없어요. 서버가 켜져 있는지 확인해 주세요.`);
+  }
+  if (TLS_NET.test(msg) || (typeof code === 'string' && /CERT|SSL|TLS/.test(code))) {
+    return new AuthError('tls', `Cadora 서버(${host})의 보안 연결(인증서)을 확인하지 못했어요. 학교·회사 네트워크라면 프록시·백신의 HTTPS 검사 설정을 확인해 주세요.`);
+  }
+  return new AuthError('network', 'Cadora 서버와 통신하지 못했어요. 잠시 후 다시 시도해 주세요.');
+}
 
 /** remote: 팀 서버. local: 앱 안 임시 서버. invalid: 서버 주소 설정 오류. needs_client_id: 임시 서버에 쓸 GitHub Client ID가 없음. */
 export type ServerState = 'remote' | 'local' | 'invalid' | 'needs_client_id' | 'unavailable';
@@ -121,6 +171,8 @@ export class AuthService {
   private refreshToken: string | null = null;
   private pending: { userCode: string; verificationUri: string; expiresAt: number } | null = null;
   private loginGen = 0;
+  /** 로그인 정보가 지워지거나 다른 로그인으로 바뀔 때마다 늘어난다(늦게 온 응답을 버릴 때 쓴다). */
+  private sessionGen = 0;
   private refreshing: Promise<'ok' | 'invalid'> | null = null;
   private restoring: Promise<void> | null = null;
   private restoreError: AuthError | null = null;
@@ -238,6 +290,7 @@ export class AuthService {
   async updateProfile(displayName: string): Promise<Me> {
     const base = this.requireServer();
     if (this.statusValue !== 'authenticated' || (!this.access && (await this.refresh()) !== 'ok')) throw new AuthError('unauthenticated', '로그인이 필요해요.');
+    const session = this.sessionGen;
     let r = await this.call(base, 'PATCH', '/me', { displayName }, this.access ?? undefined);
     if (r.status === 401) {
       if ((await this.refresh()) !== 'ok') throw new AuthError('unauthenticated', '로그인이 만료됐어요. 다시 로그인해 주세요.');
@@ -246,8 +299,9 @@ export class AuthService {
     if (r.status !== 200) throw this.replyError(r, '가입 정보를 저장하지 못했어요.');
     const m = MeSchema.safeParse(r.data);
     if (!m.success) throw new AuthError('invalid_response', '서버 응답 형식이 올바르지 않아요.');
-    this.meValue = { ...this.toUser(m.data), workspaces: m.data.workspaces, needsSignup: m.data.needsSignup === true };
-    return this.meValue;
+    const me: Me = { ...this.toUser(m.data), workspaces: m.data.workspaces, needsSignup: m.data.needsSignup === true };
+    if (session === this.sessionGen) this.meValue = me;
+    return me;
   }
 
   dispose(): void {
@@ -269,15 +323,19 @@ export class AuthService {
       } catch {
         continue; // 잠깐 끊겨도 만료 전까지 계속 묻는다
       }
-      if (gen !== this.loginGen) return;
+      if (gen !== this.loginGen || this.disposed) return;
       if (r.status === 202) continue;
       if (r.status === 200) {
         const done = LoginDoneSchema.safeParse(r.data);
         if (!done.success) return this.endLogin(gen, 'logged_out', '서버 응답 형식이 API 계약(§7.1)과 달라요.');
+        // 다른 로그인이 남아 있었으면(계정 바꾸기·저장된 로그인을 되살리지 못한 채 새로 로그인) 서버에서도 끝내 둔다.
+        const old = this.refreshToken && this.refreshToken !== done.data.refreshToken ? { refreshToken: this.refreshToken, access: this.access } : null;
+        this.sessionGen++;
         this.access = done.data.accessToken;
         this.refreshToken = done.data.refreshToken;
         this.meValue = { ...this.toUser(done.data.user), workspaces: [], needsSignup: done.data.needsSignup === true };
         await this.persist(done.data.refreshToken);
+        if (old) void this.revoke(base, old.refreshToken, old.access);
         try {
           await this.loadMe();
         } catch {
@@ -295,6 +353,7 @@ export class AuthService {
         continue;
       }
       if (r.status === 403 && e.code === 'device_denied') return this.endLogin(gen, 'denied', 'GitHub에서 로그인을 거부했어요. 다시 시도할 수 있어요.');
+      if (e.code === 'account_not_allowed') return this.endLogin(gen, 'denied', ACCOUNT_NOT_ALLOWED);
       if (r.status === 410 || e.code === 'device_expired') return this.endLogin(gen, 'expired', '코드 유효 시간이 지났어요. 다시 시도해 주세요.');
       if (r.status >= 500) continue;
       return this.endLogin(gen, 'logged_out', e.message ? `로그인하지 못했어요: ${e.message}` : `로그인하지 못했어요 (HTTP ${r.status}).`);
@@ -334,41 +393,56 @@ export class AuthService {
     const base = this.requireServer();
     const token = this.refreshToken;
     if (!token) return 'invalid';
-    let r: Reply;
-    try {
-      r = await this.call(base, 'POST', '/auth/refresh', { refreshToken: token });
-    } catch (err) {
-      // 요청이 나가지 않았다면 토큰은 그대로 유효하다. 응답만 잃었다면 서버가 이미 토큰을 바꿨을 수 있어 다시 로그인한다(§6.3).
-      if (err instanceof AuthError && err.code === 'server_unreachable') throw err;
-      await this.sessionLost('서버 응답을 받지 못해 다시 로그인해야 해요.');
-      return 'invalid';
-    }
+    // 연결 실패·시간 초과·인증서 오류는 그대로 throw한다(토큰은 지우지 않는다. 맨 위 설명 참고).
+    const r = await this.call(base, 'POST', '/auth/refresh', { refreshToken: token });
+    // 기다리는 사이 로그아웃했거나 다른 계정으로 로그인했으면 이 결과는 버린다.
+    if (this.refreshToken !== token) return 'invalid';
     if (r.status === 200) {
       const t = TokensSchema.safeParse(r.data);
-      if (!t.success) {
-        await this.sessionLost('서버 응답 형식이 API 계약과 달라요. 다시 로그인해 주세요.');
-        return 'invalid';
-      }
+      // 프록시·포털 페이지 같은 알 수 없는 200도 토큰을 지우지 않는다.
+      if (!t.success) throw new AuthError('invalid_response', '서버 응답 형식이 API 계약(§6.3)과 달라요. 잠시 후 다시 시도해 주세요.');
       this.access = t.data.accessToken;
       this.refreshToken = t.data.refreshToken;
       await this.persist(t.data.refreshToken);
       return 'ok';
     }
-    if (r.status === 401 || r.status === 403) {
+    if (r.status === 401) {
       await this.sessionLost('로그인이 만료됐어요. 다시 로그인해 주세요.');
       return 'invalid';
     }
     throw this.replyError(r, '로그인 상태를 갱신하지 못했어요.');
   }
 
+  /** 이전 로그인을 서버에서 끝낸다(best-effort). access token이 없으면 한 번 갱신해서 받는다. 실패해도 무시한다. */
+  private async revoke(base: string, refreshToken: string, access: string | null): Promise<void> {
+    try {
+      let rt = refreshToken;
+      let at = access;
+      if (!at) {
+        const r = await this.call(base, 'POST', '/auth/refresh', { refreshToken: rt });
+        const t = TokensSchema.safeParse(r.data);
+        if (r.status !== 200 || !t.success) return;
+        rt = t.data.refreshToken;
+        at = t.data.accessToken;
+      }
+      await this.call(base, 'POST', '/auth/logout', { refreshToken: rt }, at);
+    } catch {
+      /* 이전 로그인을 끝내지 못해도 새 로그인은 그대로 쓴다 */
+    }
+  }
+
   private async loadMe(): Promise<void> {
     const base = this.requireServer();
+    const session = this.sessionGen;
     if (!this.access && (await this.refresh()) !== 'ok') return;
     let r = await this.call(base, 'GET', '/me', undefined, this.access ?? undefined);
-    if (r.status === 401) {
+    // access token이 만료·폐기되면(401) 한 번만 갱신해 다시 묻는다. 갱신도 401이면 sessionLost가 로그인 화면으로 보낸다.
+    if (r.status === 401 && session === this.sessionGen) {
       if ((await this.refresh()) !== 'ok') return;
       r = await this.call(base, 'GET', '/me', undefined, this.access ?? undefined);
     }
+    // 기다리는 사이 로그아웃했거나 다른 계정으로 로그인했으면 이 응답은 버린다.
+    if (session !== this.sessionGen || !this.access) return;
     if (r.status !== 200) throw this.replyError(r, '내 정보를 받지 못했어요.');
     const m = MeSchema.safeParse(r.data);
     if (!m.success) throw new AuthError('invalid_response', '서버 응답 형식이 API 계약(§1.2)과 달라요.');
@@ -387,6 +461,7 @@ export class AuthService {
   }
 
   private async clearLocal(): Promise<void> {
+    this.sessionGen++;
     this.access = null;
     this.refreshToken = null;
     this.meValue = null;
@@ -421,8 +496,9 @@ export class AuthService {
 
   private replyError(r: Reply, fallback: string): AuthError {
     const e = errorOf(r.data);
-    const code = e.code ?? `http_${r.status}`;
-    const guide = GUIDE[code];
+    // 프록시가 돌려준 429처럼 본문이 계약과 달라도 요청 제한으로 안내한다.
+    const code = e.code ?? (r.status === 429 ? 'rate_limited' : `http_${r.status}`);
+    const guide = guideFor(code, e.details);
     if (guide) return new AuthError(code, guide);
     return new AuthError(code, e.message ? `${fallback} (${e.message})` : `${fallback} (HTTP ${r.status})`);
   }
@@ -438,14 +514,11 @@ export class AuthService {
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         redirect: 'error',
+        credentials: 'omit',
         signal: AbortSignal.timeout(this.deps.timeoutMs ?? 10_000),
       });
     } catch (err) {
-      const code = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
-      if (typeof code === 'string' && NOT_SENT.has(code)) {
-        throw new AuthError('server_unreachable', `Cadora 서버(${new URL(base).host})에 연결할 수 없어요. 서버가 켜져 있는지 확인해 주세요.`);
-      }
-      throw new AuthError('network', 'Cadora 서버와 통신하지 못했어요.');
+      throw networkError(base, err);
     }
     const text = await res.text().catch(() => '');
     let data: unknown = null;
