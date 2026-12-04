@@ -44,10 +44,18 @@ interface StoreFile {
 
 export const newId = (prefix: string) => `${prefix}_${randomBytes(6).toString('hex')}`;
 
-function safeFolderName(name: string): string {
+/**
+ * Windows 장치 이름. 점 앞부분이 이 이름이면(NUL.txt, aux.tar.gz) 대소문자와 관계없이 폴더로 쓸 수 없다:
+ * 폴더는 만들어져도 그 안에서 터미널·에이전트를 띄우면 다른 폴더(PowerShell 설치 폴더)에서 열렸다.
+ */
+const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)$/i;
+
+export function safeFolderName(name: string): string {
   // eslint-disable-next-line no-control-regex
   const s = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '');
-  return s.slice(0, 60) || 'workspace';
+  const out = s.slice(0, 60).replace(/[. ]+$/, '') || 'workspace';
+  // 장치 이름이면 앞에 _를 붙인다(뒤에 붙이면 NUL.txt_처럼 점 앞부분은 그대로라 여전히 장치 이름이다).
+  return WINDOWS_DEVICE_NAME.test(out.split('.')[0]!.trim()) ? `_${out}`.slice(0, 60) : out;
 }
 
 export function validateName(name: string): string {
