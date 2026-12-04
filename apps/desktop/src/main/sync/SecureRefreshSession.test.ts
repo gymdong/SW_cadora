@@ -61,6 +61,14 @@ describe('SecureRefreshSession', () => {
     expect(() => readFileSync(path)).toThrow();
   });
 
+  it('does not let a failing notification observer change a committed session', async () => {
+    const session = new SecureRefreshSession(file(), 'http://localhost:1234', encryption, () => { throw new Error('observer'); });
+    session.install('account', 'access', 'refresh');
+    expect(await session.current(signal())).toEqual({ accountId: 'account', accessToken: 'access' });
+    expect(() => session.expired()).not.toThrow();
+    await expect(session.current(signal())).rejects.toThrow('auth_expired');
+  });
+
   it('does not return the previous account refresh after an account switch', async () => {
     let release!: () => void;
     const received = new Promise<void>((resolve) => { release = resolve; });
@@ -77,5 +85,25 @@ describe('SecureRefreshSession', () => {
     respond();
     await expect(pending).rejects.toThrow('auth_expired');
     expect(await session.current(signal())).toEqual({ accountId: 'second', accessToken: 'second-access' });
+  });
+
+  it('does not deliver a shared refresh to a caller that cancelled', async () => {
+    let respond!: () => void;
+    let received!: () => void;
+    const started = new Promise<void>(resolve => { received = resolve; });
+    const origin = await server((_req, res) => {
+      respond = () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ accessToken: 'new-access', refreshToken: 'new-refresh' })); };
+      received();
+    });
+    const session = new SecureRefreshSession(file(), origin, encryption, () => {});
+    session.install('account', 'access', 'refresh');
+    const owner = session.refresh('account', signal());
+    await started;
+    const cancellation = new AbortController();
+    const joining = session.current(cancellation.signal);
+    cancellation.abort();
+    await expect(joining).rejects.toThrow('auth_expired');
+    respond();
+    expect((await owner).accessToken).toBe('new-access');
   });
 });

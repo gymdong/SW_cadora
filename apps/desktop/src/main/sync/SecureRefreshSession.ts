@@ -49,7 +49,28 @@ export class SecureRefreshSession implements SyncAuthAdapter {
       const fd = openSync(temporary, 'wx', 0o600);
       try { writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd); } finally { closeSync(fd); }
       renameSync(temporary, this.file); this.stored = value;
+      // Windows does not support this Node directory fsync operation; validate
+      // its power-loss guarantees separately before installing this boundary.
+      if (process.platform !== 'win32') {
+        const directory = openSync(dirname(this.file), 'r');
+        try { fsyncSync(directory); } finally { closeSync(directory); }
+      }
     } finally { try { unlinkSync(temporary); } catch { /* Already renamed or never created. */ } }
+  }
+
+  private notifyChanged(): void { try { this.changed(); } catch { /* Observer failure must not alter credential state. */ } }
+
+  private waitFor(flight: Promise<Access>, signal: AbortSignal, generation: number): Promise<Access> {
+    if (signal.aborted) return Promise.reject(new Error('auth_expired'));
+    return new Promise((resolve, reject) => {
+      const aborted = () => { signal.removeEventListener('abort', aborted); reject(new Error('auth_expired')); };
+      signal.addEventListener('abort', aborted, { once: true });
+      flight.then(value => {
+        signal.removeEventListener('abort', aborted);
+        if (signal.aborted || generation !== this.generation) reject(new Error('auth_expired'));
+        else resolve({ ...value });
+      }, error => { signal.removeEventListener('abort', aborted); reject(error); });
+    });
   }
 
   /** Install only credentials received from a verified login response in the main process. */
@@ -59,12 +80,12 @@ export class SecureRefreshSession implements SyncAuthAdapter {
     this.generation++; this.failed = true; this.access = null;
     if (this.stored && !this.stored.rotating) this.write({ ...this.stored, rotating: true });
     this.write({ version: 1, accountId, ciphertext, rotating: false });
-    this.access = { accountId, accessToken }; this.failed = false; this.changed();
+    this.access = { accountId, accessToken }; this.failed = false; this.notifyChanged();
   }
 
   async current(signal: AbortSignal): Promise<Access> {
     if (signal.aborted || this.failed || !this.stored) throw new Error('auth_expired');
-    if (this.flight && this.flightGeneration === this.generation) return this.flight;
+    if (this.flight && this.flightGeneration === this.generation) return this.waitFor(this.flight, signal, this.generation);
     if (this.stored.rotating) throw new Error('auth_expired');
     if (this.access) return { ...this.access };
     return this.refresh(this.stored.accountId, signal);
@@ -72,7 +93,7 @@ export class SecureRefreshSession implements SyncAuthAdapter {
 
   refresh(accountId: string, signal: AbortSignal): Promise<Access> {
     if (signal.aborted || this.failed || !this.stored || this.stored.accountId !== accountId) return Promise.reject(new Error('auth_expired'));
-    if (this.flight && this.flightGeneration === this.generation) return this.flight;
+    if (this.flight && this.flightGeneration === this.generation) return this.waitFor(this.flight, signal, this.generation);
     if (this.stored.rotating) return Promise.reject(new Error('auth_expired'));
     const generation = this.generation;
     const stored = this.stored;
@@ -81,7 +102,7 @@ export class SecureRefreshSession implements SyncAuthAdapter {
       if (this.flight === flight) this.flight = null;
     });
     this.flight = flight;
-    return flight;
+    return this.waitFor(flight, signal, generation);
   }
 
   private async rotate(stored: Stored, generation: number, signal: AbortSignal): Promise<Access> {
@@ -101,7 +122,7 @@ export class SecureRefreshSession implements SyncAuthAdapter {
       this.access = { accountId: stored.accountId, accessToken: pair.accessToken };
       return { ...this.access };
     } catch {
-      if (generation === this.generation) { this.failed = true; this.access = null; this.changed(); }
+      if (generation === this.generation) { this.failed = true; this.access = null; this.notifyChanged(); }
       throw new Error('auth_expired');
     }
   }
@@ -110,6 +131,6 @@ export class SecureRefreshSession implements SyncAuthAdapter {
     if (this.failed && this.stored?.rotating) return;
     this.generation++; this.failed = true; this.access = null;
     if (this.stored && !this.stored.rotating) this.write({ ...this.stored, rotating: true });
-    this.changed();
+    this.notifyChanged();
   }
 }
