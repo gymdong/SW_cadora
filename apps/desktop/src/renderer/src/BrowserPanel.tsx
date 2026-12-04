@@ -3,17 +3,17 @@ import type { TabInfo } from '@cadora/protocol';
 
 export function BrowserPanel({ wsId, onError }: { wsId: string; onError: (message: string) => void }) {
   const api = window.cadora.browser;
-  const [tabs, setTabs] = useState<TabInfo[]>([]);
+  const [tabs, setTabs] = useState<{ shared: TabInfo[]; private: TabInfo[] }>({ shared: [], private: [] });
   const [selected, setSelected] = useState<string>();
   const [url, setUrl] = useState('https://');
   const [notice, setNotice] = useState('');
   const area = useRef<HTMLDivElement>(null);
   const refresh = useCallback(async () => {
     if (!api) return;
-    const result = await api.listTabs(wsId); setTabs([...result.shared, ...result.private]);
+    const result = await api.listTabs(wsId); setTabs(result);
   }, [api, wsId]);
   useEffect(() => {
-    if (api) void api.listTabs(wsId).then(result => setTabs([...result.shared, ...result.private])).catch(() => onError('탭 목록을 불러오지 못했습니다.'));
+    if (api) void api.listTabs(wsId).then(result => { setTabs(result); setSelected((result.shared[0] ?? result.private[0])?.id); }).catch(() => onError('탭 목록을 불러오지 못했습니다.'));
   }, [api, wsId, onError]);
   useEffect(() => {
     const on = window.cadora.on;
@@ -30,8 +30,8 @@ export function BrowserPanel({ wsId, onError }: { wsId: string; onError: (messag
       void api.showView(wsId, selected, { x, y, width, height }).catch(() => onError('브라우저 화면을 표시하지 못했습니다.'));
     };
     const observer = new ResizeObserver(position); observer.observe(element); observer.observe(document.body);
-    window.addEventListener('resize', position); window.addEventListener('scroll', position, true); position();
-    return () => { observer.disconnect(); window.removeEventListener('resize', position); window.removeEventListener('scroll', position, true); };
+    window.addEventListener('resize', position); window.addEventListener('focus', position); window.addEventListener('scroll', position, true); position();
+    return () => { observer.disconnect(); window.removeEventListener('resize', position); window.removeEventListener('focus', position); window.removeEventListener('scroll', position, true); };
   }, [api, onError, selected, wsId]);
   return <section>
     <h2>브라우저</h2>
@@ -40,7 +40,7 @@ export function BrowserPanel({ wsId, onError }: { wsId: string; onError: (messag
       <button type="button" disabled={!api} onClick={() => void api?.openDownloadFolder(wsId).catch(() => onError('다운로드 폴더를 열지 못했습니다.'))}>다운로드 폴더</button>
       <button type="button" disabled={!api} onClick={() => void api?.openExternal(wsId, url).catch(() => onError('외부 브라우저를 열지 못했습니다.'))}>외부 브라우저로 열기</button>
     </form>
-    <div>{tabs.map(tab => <span key={tab.id}><button type="button" aria-pressed={selected === tab.id} onClick={() => setSelected(tab.id)}>{tab.title || tab.url || '새 탭'} (개인)</button><button type="button" aria-label="탭 닫기" onClick={() => { void api?.closeTab(wsId, tab.id).then(async () => { if (selected === tab.id) setSelected(undefined); await refresh(); }).catch(() => onError('탭을 닫지 못했습니다.')); }}>×</button></span>)}</div>
+    <div>{(['shared', 'private'] as const).flatMap(kind => tabs[kind].map(tab => <span key={tab.id}><button type="button" aria-pressed={selected === tab.id} onClick={() => setSelected(tab.id)}>{tab.title || tab.url || '새 탭'} ({kind === 'shared' ? '공유' : '개인'})</button><button type="button" aria-label="탭 닫기" onClick={() => { void api?.closeTab(wsId, tab.id).then(async () => { const remaining = await api.listTabs(wsId); setTabs(remaining); if (selected === tab.id) setSelected((remaining.shared[0] ?? remaining.private[0])?.id); }).catch(() => onError('탭을 닫지 못했습니다.')); }}>×</button></span>))}</div>
     {notice && <p role="status">다운로드 완료: {notice}</p>}
     <div ref={area} className="browser-area" />
   </section>;

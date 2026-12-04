@@ -54,7 +54,7 @@ function createMainWindow(): BrowserWindow {
 void app.whenReady().then(() => {
   let mainWindow: BrowserWindow | undefined = createMainWindow();
   const store = new WorkspaceStore(join(app.getPath('userData'), 'workspaces.json'));
-  const browser = new BrowserManager(() => mainWindow, () => store.list());
+  const browser = new BrowserManager(() => mainWindow, () => store.list(), (id, tabs) => store.update(id, { settings: { privateTabs: tabs } }));
   registerWorkspaceIpc(store, () => mainWindow, async () => browser.syncWorkspaces(await store.list()));
   registerBrowserIpc(browser, () => mainWindow);
   mainWindow.on('close', () => browser.dispose());
