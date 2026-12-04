@@ -269,7 +269,7 @@ protect main '["ci-passed","pr-title","source-branch"]'
 
 | 항목 | 상태 | 내용 |
 |---|---|---|
-| 팀 동기화 서버 | 결정 | Java 26·Spring Boot 4.2.x, MySQL, Docker 기반 자체 서버. 호스팅은 미정 |
+| 팀 동기화 서버 | 결정 | Java 26·Spring Boot 4.2.x, MySQL, Docker 기반 자체 서버. 팀 VM 한 대에 Docker Compose로 배포(`deploy/vm`) |
 | 인증 | 결정 (리뷰 전) | GitHub OAuth Device Flow |
 | 에이전트 런타임 | 스파이크 후 확정 | Herdr 1순위, node-pty 대체 |
 | 공식 지원 에이전트 | 결정 | P0는 Claude Code(Hooks + 상태), Codex는 실행·상태·파일 감시까지 |

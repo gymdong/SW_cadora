@@ -1,6 +1,6 @@
 # 서버 개발 환경
 
-Java 26, Gradle Wrapper, Spring Boot 4.2.0, MySQL 8.4, Spring Data JPA, Flyway를 사용한다. 서버 호스팅 환경은 아직 정하지 않았다.
+Java 26, Gradle Wrapper, Spring Boot 4.2.0, MySQL 8.4, Spring Data JPA, Flyway를 사용한다. VM 배포 방법은 `deploy/vm/README.md`를 따른다.
 
 ## 실행
 
