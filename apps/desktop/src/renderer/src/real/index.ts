@@ -155,6 +155,9 @@ function xtermFor(termId: string): XT {
   });
   x = { term, fit, el, opened: false };
   xterms.set(termId, x);
+  // 첫 출력이 올 때 만들어지면 그 터미널을 고른 배치는 이미 끝나서 화면에 붙지 않았다(새 워크스페이스의 첫 터미널이
+  // 다른 화면으로 갔다 올 때까지 비어 보임). 만들자마자 다시 배치한다.
+  queueLayout();
   return x;
 }
 
