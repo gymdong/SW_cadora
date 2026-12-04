@@ -1,5 +1,6 @@
 package com.cadora.server.events;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -13,7 +14,7 @@ final class RunProjection {
     private final JdbcTemplate db;
     RunProjection(JdbcTemplate db) { this.db=db; }
     private record Owner(String workspace,String user) {}
-    boolean apply(String workspace,String user,long seq,JsonNode event) {
+    boolean apply(String workspace,String user,long seq,JsonNode event,LocalDateTime cutoff) {
         JsonNode runNode=event.get("agentRunId"); if(runNode==null || runNode.isNull()) return true;
         String runId=runNode.asString().toLowerCase(Locale.ROOT), type=event.get("type").asString();
         List<Owner> owner=db.query("SELECT workspace_id,user_id FROM agent_runs WHERE id=?",(r,n)->new Owner(r.getString(1),r.getString(2)),runId);
@@ -22,7 +23,7 @@ final class RunProjection {
             if(!type.equals("agent_run")) return false;
             db.update("INSERT INTO agent_runs(id,workspace_id,user_id,tool,task_title,branch,run_status,observe_level,last_event_seq) VALUES(?,?,?,?,?,?,?,?,?)",runId,workspace,user,event.get("tool").asString(),title(event),event.get("branch").asString(),event.get("status").asString(),event.get("observe").asString(),seq);
             // Previously unverified status/activity is replayed only for this exact team and owner.
-            var pending=db.query("SELECT seq,event FROM team_events WHERE workspace_id=? AND seq<? AND JSON_UNQUOTE(JSON_EXTRACT(event,'$.agentRunId'))=? AND JSON_UNQUOTE(JSON_EXTRACT(event,'$.userId'))=? ORDER BY seq",(r,n)->new Pending(r.getLong(1),JSON.readTree(r.getString(2))),workspace,seq,runId,user);
+            var pending=db.query("SELECT seq,event FROM team_events WHERE workspace_id=? AND seq<? AND received_at>? AND JSON_UNQUOTE(JSON_EXTRACT(event,'$.agentRunId'))=? AND JSON_UNQUOTE(JSON_EXTRACT(event,'$.userId'))=? ORDER BY seq",(r,n)->new Pending(r.getLong(1),JSON.readTree(r.getString(2))),workspace,seq,cutoff,runId,user);
             for(Pending item:pending) applyKnown(runId,item.seq(),item.event(),false);
             return true;
         }

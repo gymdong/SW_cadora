@@ -35,4 +35,18 @@ class AlertRulesTest {
         assertThat(alerts.getFirst().evidence()).containsExactly("start-a", "start-b", "mine-file", "their-file");
     }
 
+    @Test
+    void repeatedSharedFileEvidenceRemainsOrderedAndDeduplicatedAtScale() {
+        var files = new java.util.ArrayList<AlertRules.File>();
+        for (int i=0; i<20000; i++) {
+            files.add(new AlertRules.File("event-"+i, "other", null, "prisma/schema.prisma", "db-schema", "feature"));
+            if (i % 1000 == 0) files.add(files.getLast());
+        }
+        var alerts = AlertRules.compute(new AlertRules.Input("me", "main", java.util.List.of(new AlertRules.Run("mine", "me", true, null, null)), files));
+        assertThat(alerts).hasSize(1);
+        var evidence = alerts.getFirst().evidence();
+        assertThat(evidence).hasSize(20000).doesNotHaveDuplicates();
+        for (int i=0; i<20000; i++) assertThat(evidence.get(i)).isEqualTo("event-"+i);
+    }
+
 }

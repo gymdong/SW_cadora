@@ -70,6 +70,12 @@ class RunProjectionIntegrationTest {
             assertThat(store.replay(user,ws,"0",100).events()).isEmpty();
         } finally { db.update("DELETE FROM workspaces WHERE id=?",second); }
     }
+    @Test void expiredUnverifiedStatusDoesNotReappearWhenRunIsRegistered() {
+        store.publish(user,event(user,"agent_status","\"status\":\"working\",\"source\":\"hook\""));
+        db.update("UPDATE team_events SET received_at=UTC_TIMESTAMP(6)-INTERVAL 31 DAY WHERE workspace_id=?",ws);
+        store.publish(user,event(user,"agent_run","\"tool\":\"codex\",\"taskTitle\":null,\"branch\":\"main\",\"status\":\"running\",\"observe\":\"process\""));
+        assertThat(store.runs(user,ws,true).getFirst().get("agentStatus").asString()).isEqualTo("unknown");
+    }
     @Test void projectionFailureRollsBackEventDedupAndSequence() {
         db.execute("ALTER TABLE agent_runs ADD CONSTRAINT run_test_failure CHECK (run_status <> 'error')");
         try { assertThatThrownBy(() -> store.publish(user,event(user,"agent_run","\"tool\":\"codex\",\"taskTitle\":null,\"branch\":\"main\",\"status\":\"error\",\"observe\":\"process\""))).isInstanceOf(RuntimeException.class); }

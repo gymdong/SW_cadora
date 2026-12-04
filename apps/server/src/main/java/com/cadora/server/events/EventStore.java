@@ -78,7 +78,7 @@ public final class EventStore {
         if (!shareTitle && event.has("taskTitle")) event.putNull("taskTitle");
         db.update("INSERT INTO event_deduplication(event_id,workspace_id,user_id,seq,content_hash,received_at) VALUES(?,?,?,?,?,?)", id, workspace, principal, seq, hash, now);
         db.update("INSERT INTO team_events(workspace_id,seq,state_revision,event,received_at) VALUES(?,?,?,?,?)", workspace, seq, revision, JSON.writeValueAsString(event), now);
-        boolean verified=new RunProjection(db).apply(workspace,principal,seq,event);
+        boolean verified=new RunProjection(db).apply(workspace,principal,seq,event,now.minusDays(30));
         List<TeamCommitBoundary.Change> alerts=new AlertProjection(db).apply(workspace,principal,seq,revision,event,clock.instant(),verified);
         db.update("UPDATE workspaces SET last_event_seq=?,state_revision=? WHERE id=?", seq, revision, workspace);
         ObjectNode message = JSON.createObjectNode();
