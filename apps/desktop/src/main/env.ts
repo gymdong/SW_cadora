@@ -20,7 +20,17 @@ const ALLOW_LOWER = new Set(ALLOW.map((k) => k.toLowerCase()));
  * 사용자 환경에 있으면 넘기고, 워크스페이스 환경변수로 바꿔 쓸 수도 있다(대소문자 구분 없이 비교).
  */
 const PASS_THROUGH = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR'];
-const PASS_LOWER = new Set(PASS_THROUGH.map((k) => k.toLowerCase()));
+
+/**
+ * 개발 도구 설치 경로(값이 폴더 경로인 변수): JDK·Android SDK·Go·Rust·nvm 같은 도구를 터미널과 에이전트가 찾게 한다.
+ * 비밀값이 아니라서 사용자 환경에 있으면 넘기고, 워크스페이스 환경변수로 바꿔 쓸 수도 있다.
+ */
+const TOOL_PATHS = [
+  'JAVA_HOME', 'JDK_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'GOROOT', 'GOPATH', 'CARGO_HOME', 'RUSTUP_HOME',
+  'NVM_HOME', 'NVM_SYMLINK', 'NVM_DIR', 'PNPM_HOME', 'VOLTA_HOME', 'BUN_INSTALL', 'DENO_INSTALL', 'PYENV', 'PYENV_ROOT',
+  'PYENV_HOME', 'GRADLE_HOME', 'MAVEN_HOME', 'M2_HOME', 'DOTNET_ROOT', 'FLUTTER_ROOT', 'VCPKG_ROOT', 'ChocolateyInstall', 'SCOOP',
+];
+const PASS_LOWER = new Set([...PASS_THROUGH, ...TOOL_PATHS].map((k) => k.toLowerCase()));
 
 /** Windows: 이 변수가 있으면 cmd.exe·CreateProcess가 실행 파일을 현재 폴더에서 먼저 찾지 않는다. */
 export const EXE_CWD_GUARD = 'NoDefaultCurrentDirectoryInExePath';
