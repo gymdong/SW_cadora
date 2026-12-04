@@ -9,6 +9,8 @@
  *   DLL을 불러오지 못하면(백신이 막는 등) 기본 ConPTY로 띄운다.
  * - node-pty 1.1.0은 useConptyDll일 때 출력 중계 Worker(스레드 하나·약 11MB)를 끝내지 않는 경우가 있다
  *   (셸이 스스로 끝났을 때, 셸을 먼저 끈 뒤 kill()해서 출력이 더 오지 않을 때). 그래서 닫거나 끝나면 직접 끝낸다(releaseConout).
+ * - 앱을 끌 때는 터미널을 끈 뒤 node-pty가 종료를 알릴 때까지 기다린다(disposeAll). 알림이 오기 전에 앱 프로세스가 끝나면
+ *   Windows에서 Electron이 0xC0000409로 비정상 종료했다(0.4.1, 터미널 2개 이상에서 매번).
  * - 출력은 16ms 단위로 묶어 화면에 보내고, 다시 그릴 때를 위해 최근 출력 일부를 보관한다.
  *   보관은 조각 배열로 해서 출력이 올 때마다 20만 자를 복사하지 않는다.
  */
@@ -20,6 +22,8 @@ import { userShell } from './shell-path';
 import { newId } from './workspaces';
 
 const BACKLOG_LIMIT = 200_000;
+/** 앱을 끌 때 node-pty의 종료 알림을 기다리는 최대 시간. index.ts의 종료 정리 전체 제한(5초) 안에 들어가야 한다. */
+export const QUIT_EXIT_WAIT_MS = 2000;
 /** 끝난 에이전트 터미널은 워크스페이스마다 이만큼만 남긴다(나머지는 오래된 것부터 닫는다). */
 export const KEEP_EXITED_AGENT_TERMINALS = 20;
 
@@ -106,6 +110,19 @@ export function releaseConout(proc: pty.IPty): void {
     /* 이미 끝났다 */
   }
 }
+
+/**
+ * node-pty(Windows ConPTY)가 프로세스 종료를 네이티브 쪽에서 알렸는지 본다(1.1.0 내부 필드 `_exitCode`).
+ * 화면용 onExit는 출력 파이프가 닫힐 때 오므로 네이티브 알림보다 먼저 올 수 있어 둘 다 본다.
+ * 이 구조가 없으면(macOS·Linux, 다른 버전) 기다릴 것이 없다고 본다.
+ */
+export function nativeExitDelivered(proc: pty.IPty): boolean {
+  const agent = (proc as unknown as { _agent?: { _exitCode?: number; _$onProcessExit?: unknown } })._agent;
+  if (!agent || typeof agent._$onProcessExit !== 'function') return true;
+  return agent._exitCode !== undefined;
+}
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function spawnPty(spec: SpawnSpec): pty.IPty {
   const options = { name: 'xterm-256color', cols: 100, rows: 28, cwd: spec.cwd, env: spec.env };
@@ -230,7 +247,14 @@ export class TerminalManager {
     await Promise.all([...this.terms.values()].filter((t) => t.info.wsId === wsId).map((t) => this.close(t.info.termId)));
   }
 
-  async disposeAll(): Promise<void> {
+  /**
+   * 앱 종료: 모든 터미널을 끄고, node-pty가 종료를 알릴 때까지(화면용 onExit와 네이티브 알림 모두, 최대 waitMs) 기다린다.
+   * 실행 중에 닫을 때는 앱이 계속 돌아서 알림이 나중에 와도 되지만, 끄는 중에는 알림이 오기 전에 프로세스가 끝나면 안 된다.
+   */
+  async disposeAll(waitMs = QUIT_EXIT_WAIT_MS): Promise<void> {
+    const alive = [...this.terms.values()].filter((t) => t.info.alive);
     await Promise.all([...this.terms.keys()].map((id) => this.close(id)));
+    const deadline = Date.now() + waitMs;
+    while (alive.some((t) => t.info.alive || !nativeExitDelivered(t.proc)) && Date.now() < deadline) await delay(20);
   }
 }

@@ -3,15 +3,31 @@ import { describe, expect, it, vi } from 'vitest';
 
 // 네이티브 node-pty·Electron 없이 돈다: 가짜 pty로 출력·종료 순서를 시험이 정한다.
 const mock = vi.hoisted(() => {
-  type Fake = { pid: number; data: (d: string) => void; exit: (code: number) => void; opts: Record<string, unknown>; disposed: number };
+  type Fake = {
+    pid: number;
+    data: (d: string) => void;
+    /** 화면용 onExit(출력 파이프가 닫힐 때) */
+    exit: (code: number) => void;
+    /** 네이티브 종료 알림(node-pty 1.1.0 내부 `_exitCode`) */
+    native: (code: number) => void;
+    opts: Record<string, unknown>;
+    disposed: number;
+  };
   const ptys: Fake[] = [];
   const events: Array<[string, unknown]> = [];
   const spawn = vi.fn((_file: string, _args: string[], opts: Record<string, unknown>) => {
-    const f: Fake = { pid: 1000 + ptys.length, data: () => undefined, exit: () => undefined, opts, disposed: 0 };
+    const f: Fake = { pid: 1000 + ptys.length, data: () => undefined, exit: () => undefined, native: () => undefined, opts, disposed: 0 };
+    // node-pty 1.1.0 내부: 출력 중계 Worker, 네이티브 종료 알림
+    const agent: { _exitCode?: number; _$onProcessExit: () => void; _conoutSocketWorker: { dispose: () => void } } = {
+      _$onProcessExit: () => undefined,
+      _conoutSocketWorker: { dispose: () => (f.disposed += 1) },
+    };
+    f.native = (code) => {
+      agent._exitCode = code;
+    };
     ptys.push(f);
     return {
-      // node-pty 1.1.0 내부: 출력 중계 Worker
-      _agent: { _conoutSocketWorker: { dispose: () => (f.disposed += 1) } },
+      _agent: agent,
       pid: f.pid,
       onData: (cb: (d: string) => void) => (f.data = cb),
       onExit: (cb: (e: { exitCode: number }) => void) => (f.exit = (exitCode) => cb({ exitCode })),
@@ -27,7 +43,7 @@ vi.mock('electron', () => ({ app: { getPath: () => tmpdir() }, safeStorage: { is
 vi.mock('./events', () => ({ emit: (name: string, payload: unknown) => mock.events.push([name, payload]) }));
 vi.mock('node:child_process', async (orig) => ({ ...(await orig<typeof import('node:child_process')>()), execFile: (_f: string, _a: string[], _o: unknown, cb: () => void) => cb() }));
 
-const { Backlog, TerminalManager, KEEP_EXITED_AGENT_TERMINALS } = await import('./terminals');
+const { Backlog, TerminalManager, KEEP_EXITED_AGENT_TERMINALS, nativeExitDelivered } = await import('./terminals');
 
 describe('터미널 최근 출력(Backlog)', () => {
   it('한도 안팎만 보관하고 마지막 출력은 잃지 않는다', () => {
@@ -111,5 +127,66 @@ describe('터미널 관리', () => {
     expect(left).toContain(shell.termId);
     expect(left).toContain(running.termId);
     expect(left.filter((id) => ids.includes(id))).toEqual(ids.slice(3));
+  });
+
+  it('node-pty 내부 구조가 없으면(macOS·Linux·다른 버전) 네이티브 종료 알림을 기다리지 않는다', () => {
+    const onExit = () => undefined;
+    expect(nativeExitDelivered({} as never)).toBe(true);
+    expect(nativeExitDelivered({ _agent: {} } as never)).toBe(true);
+    expect(nativeExitDelivered({ _agent: { _$onProcessExit: onExit } } as never)).toBe(false);
+    expect(nativeExitDelivered({ _agent: { _$onProcessExit: onExit, _exitCode: 0 } } as never)).toBe(true);
+  });
+
+  it('앱을 끌 때 node-pty가 종료를 알릴 때까지(화면용·네이티브 모두) 기다린다', async () => {
+    vi.useFakeTimers();
+    const signal = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      const m = new TerminalManager();
+      m.spawn(spec('shell', 'wsQ'));
+      const p1 = mock.ptys.at(-1)!;
+      m.spawn(spec('shell', 'wsQ'));
+      const p2 = mock.ptys.at(-1)!;
+      let done = false;
+      const disposing = m.disposeAll().then(() => {
+        done = true;
+      });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(done).toBe(false);
+      p1.exit(0);
+      p1.native(0);
+      // 화면용 알림만 오고 네이티브 알림은 아직이다.
+      p2.exit(1);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(done).toBe(false);
+      p2.native(1);
+      await vi.advanceTimersByTimeAsync(40);
+      expect(done).toBe(true);
+      await disposing;
+      expect(m.list('wsQ')).toEqual([]);
+    } finally {
+      signal.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('종료 알림이 끝내 오지 않아도 정해진 시간이 지나면 앱 종료를 막지 않는다', async () => {
+    vi.useFakeTimers();
+    const signal = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      const m = new TerminalManager();
+      m.spawn(spec('shell', 'wsR'));
+      let done = false;
+      const disposing = m.disposeAll(500).then(() => {
+        done = true;
+      });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(done).toBe(true);
+      await disposing;
+    } finally {
+      signal.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
