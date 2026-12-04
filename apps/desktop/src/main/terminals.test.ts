@@ -129,6 +129,19 @@ describe('터미널 관리', () => {
     expect(left.filter((id) => ids.includes(id))).toEqual(ids.slice(3));
   });
 
+  it('새 터미널은 화면이 마지막으로 알려 준 크기로 띄운다(처음에는 100x28)', () => {
+    const m = new TerminalManager();
+    const a = m.spawn(spec('shell', 'wsS'));
+    expect(mock.ptys.at(-1)!.opts).toMatchObject({ cols: 100, rows: 28 });
+    m.resize(a.termId, 88, 14);
+    m.spawn(spec('agent', 'wsS'));
+    expect(mock.ptys.at(-1)!.opts).toMatchObject({ cols: 88, rows: 14 });
+    // 없는 터미널 크기는 기억하지 않는다.
+    m.resize('term_none', 30, 5);
+    m.spawn(spec('shell', 'wsS'));
+    expect(mock.ptys.at(-1)!.opts).toMatchObject({ cols: 88, rows: 14 });
+  });
+
   it('node-pty 내부 구조가 없으면(macOS·Linux·다른 버전) 네이티브 종료 알림을 기다리지 않는다', () => {
     const onExit = () => undefined;
     expect(nativeExitDelivered({} as never)).toBe(true);

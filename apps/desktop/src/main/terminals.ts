@@ -11,6 +11,8 @@
  *   (셸이 스스로 끝났을 때, 셸을 먼저 끈 뒤 kill()해서 출력이 더 오지 않을 때). 그래서 닫거나 끝나면 직접 끝낸다(releaseConout).
  * - 앱을 끌 때는 터미널을 끈 뒤 node-pty가 종료를 알릴 때까지 기다린다(disposeAll). 알림이 오기 전에 앱 프로세스가 끝나면
  *   Windows에서 Electron이 0xC0000409로 비정상 종료했다(0.4.1, 터미널 2개 이상에서 매번).
+ * - 새 터미널은 화면이 마지막으로 알려 준 크기로 띄운다. 100x28로 띄우고 나중에 줄이면 Claude Code가 처음 그린 화면이
+ *   좁은 터미널에서 줄바꿈되어 깨졌다.
  * - 출력은 16ms 단위로 묶어 화면에 보내고, 다시 그릴 때를 위해 최근 출력 일부를 보관한다.
  *   보관은 조각 배열로 해서 출력이 올 때마다 20만 자를 복사하지 않는다.
  */
@@ -24,6 +26,8 @@ import { newId } from './workspaces';
 const BACKLOG_LIMIT = 200_000;
 /** 앱을 끌 때 node-pty의 종료 알림을 기다리는 최대 시간. index.ts의 종료 정리 전체 제한(5초) 안에 들어가야 한다. */
 export const QUIT_EXIT_WAIT_MS = 2000;
+/** 화면이 아직 크기를 알려 주지 않았을 때 새 터미널 크기. */
+const DEFAULT_SIZE = { cols: 100, rows: 28 };
 /** 끝난 에이전트 터미널은 워크스페이스마다 이만큼만 남긴다(나머지는 오래된 것부터 닫는다). */
 export const KEEP_EXITED_AGENT_TERMINALS = 20;
 
@@ -124,8 +128,8 @@ export function nativeExitDelivered(proc: pty.IPty): boolean {
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-function spawnPty(spec: SpawnSpec): pty.IPty {
-  const options = { name: 'xterm-256color', cols: 100, rows: 28, cwd: spec.cwd, env: spec.env };
+function spawnPty(spec: SpawnSpec, size: { cols: number; rows: number }): pty.IPty {
+  const options = { name: 'xterm-256color', cols: size.cols, rows: size.rows, cwd: spec.cwd, env: spec.env };
   if (process.platform !== 'win32') return pty.spawn(spec.file, spec.args, options);
   try {
     return pty.spawn(spec.file, spec.args, { ...options, useConptyDll: true });
@@ -136,9 +140,11 @@ function spawnPty(spec: SpawnSpec): pty.IPty {
 
 export class TerminalManager {
   private readonly terms = new Map<string, Term>();
+  /** 화면이 마지막으로 알려 준 터미널 크기. 터미널은 모두 같은 자리에 그려져서 새 터미널도 이 크기다. */
+  private size = { ...DEFAULT_SIZE };
 
   spawn(spec: SpawnSpec): TerminalInfo {
-    const proc = spawnPty(spec);
+    const proc = spawnPty(spec, this.size);
     const info: TerminalInfo = {
       termId: newId('term'),
       wsId: spec.wsId,
@@ -196,6 +202,7 @@ export class TerminalManager {
 
   resize(termId: string, cols: number, rows: number): void {
     const t = this.terms.get(termId);
+    if (t) this.size = { cols, rows };
     if (t && t.info.alive) {
       try {
         t.proc.resize(cols, rows);
