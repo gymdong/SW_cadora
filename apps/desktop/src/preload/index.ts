@@ -9,6 +9,17 @@ const bridge: CadoraBridge = {
     login: () => ipcRenderer.invoke('team:login'),
     me: () => ipcRenderer.invoke('team:me'),
     logout: () => ipcRenderer.invoke('team:logout'),
+    createRemoteWorkspace: (input) => ipcRenderer.invoke('team:createRemoteWorkspace', input),
+    listRemoteWorkspaces: () => ipcRenderer.invoke('team:listRemoteWorkspaces'),
+    listMembers: (ws) => ipcRenderer.invoke('team:listMembers', ws),
+    updateMemberRole: (ws, user, role) => ipcRenderer.invoke('team:updateMemberRole', ws, user, role),
+    removeMember: (ws, user) => ipcRenderer.invoke('team:removeMember', ws, user),
+    listInvites: (ws) => ipcRenderer.invoke('team:listInvites', ws),
+    revokeInvite: (id) => ipcRenderer.invoke('team:revokeInvite', id),
+    invite: (ws, role) => ipcRenderer.invoke('team:invite', ws, role),
+    previewInvite: (code) => ipcRenderer.invoke('team:previewInvite', code),
+    getPrivacy: (ws) => ipcRenderer.invoke('team:getPrivacy', ws),
+    setShareTaskTitle: (ws, on) => ipcRenderer.invoke('team:setShareTaskTitle', ws, on),
   },
   onAuthChanged: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, status: Parameters<typeof callback>[0]) => callback(status);

@@ -1,5 +1,7 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
 import { join } from 'node:path';
+import { TeamClient } from './team/client';
+import { SafeSessionStore } from './team/session-store';
 import { TeamAuth } from './team/auth';
 import { isAllowedAppNavigation, isExternalHttpUrl } from './security';
 
@@ -49,9 +51,12 @@ function createMainWindow(): BrowserWindow {
 }
 
 void app.whenReady().then(() => {
-  const auth = new TeamAuth(process.env['CADORA_SERVER_URL'] ?? 'http://127.0.0.1:8080', (status) => {
+  const serverUrl = process.env['CADORA_SERVER_URL'] ?? 'http://127.0.0.1:8080';
+  const store = new SafeSessionStore(join(app.getPath('userData'), 'team-session.enc'), new URL(serverUrl).origin, safeStorage);
+  const auth = new TeamAuth(serverUrl, (status) => {
     for (const win of BrowserWindow.getAllWindows()) win.webContents.send('team:authChanged', status);
-  });
+  }, store);
+  const team = new TeamClient(auth);
   const trusted = (event: Electron.IpcMainInvokeEvent) => {
     if (!BrowserWindow.getAllWindows().some((win) => win.webContents === event.sender && event.senderFrame === win.webContents.mainFrame)) throw new Error('허용되지 않은 요청입니다.');
   };
@@ -63,6 +68,17 @@ void app.whenReady().then(() => {
   });
   ipcMain.handle('team:me', (event) => { trusted(event); return auth.me(); });
   ipcMain.handle('team:logout', (event) => { trusted(event); return auth.logout(); });
+  ipcMain.handle('team:createRemoteWorkspace', (e, input) => { trusted(e); return team.createRemoteWorkspace(input); });
+  ipcMain.handle('team:listRemoteWorkspaces', (e) => { trusted(e); return team.listRemoteWorkspaces(); });
+  ipcMain.handle('team:listMembers', (e, ws) => { trusted(e); return team.listMembers(ws); });
+  ipcMain.handle('team:updateMemberRole', (e, ws, user, role) => { trusted(e); return team.updateMemberRole(ws, user, role); });
+  ipcMain.handle('team:removeMember', (e, ws, user) => { trusted(e); return team.removeMember(ws, user); });
+  ipcMain.handle('team:listInvites', (e, ws) => { trusted(e); return team.listInvites(ws); });
+  ipcMain.handle('team:revokeInvite', (e, id) => { trusted(e); return team.revokeInvite(id); });
+  ipcMain.handle('team:invite', (e, ws, role) => { trusted(e); return team.invite(ws, role); });
+  ipcMain.handle('team:previewInvite', (e, code) => { trusted(e); return team.previewInvite(code); });
+  ipcMain.handle('team:getPrivacy', (e, ws) => { trusted(e); return team.getPrivacy(ws); });
+  ipcMain.handle('team:setShareTaskTitle', (e, ws, on) => { trusted(e); return team.setShareTaskTitle(ws, on); });
   createMainWindow();
 
   app.on('activate', () => {

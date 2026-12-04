@@ -1,24 +1,32 @@
 import type { Me, CadoraEvents } from '@cadora/protocol';
+import type { SessionStore, Tokens } from './session-store';
 
-type Status = CadoraEvents['team:authChanged']['status'];
+type Status = CadoraEvents['team:authChanged']['status'] | 'storage_error';
 type Device = { deviceCode: string; userCode: string; verificationUri: string; interval: number; expiresIn: number };
-type Tokens = { accessToken: string; refreshToken: string };
 
-/** Device codes and tokens stay in the main process and only for this app session. */
+/** All token operations remain in the main process. */
 export class TeamAuth {
   private tokens: Tokens | null = null;
+  private loaded = false;
   private generation = 0;
-  private meRequest: Promise<Me | null> | null = null;
+  private refreshRequest: Promise<boolean> | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  constructor(private baseUrl: string, private notify: (status: Status) => void, private request = fetch) {
+  private baseUrl: string;
+  constructor(baseUrl: string, private notify: (status: Status) => void, private store: SessionStore, private request = fetch) {
     const url = new URL(baseUrl);
     if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) throw new Error('팀 서버는 HTTPS 또는 로컬 주소여야 합니다.');
-    this.baseUrl = url.origin;
+    this.baseUrl = `${url.origin}/v1`;
+  }
+  private load(): void {
+    if (!this.loaded) { this.tokens = this.store.load(); this.loaded = true; }
   }
   private async post(path: string, body: object, accessToken?: string): Promise<Response> {
     return this.request(`${this.baseUrl}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) }, body: JSON.stringify(body), redirect: 'error' });
   }
   async login(): Promise<{ userCode: string; verificationUri: string }> {
+    this.load();
+    if (this.tokens) throw new Error('이미 로그인되어 있습니다.');
+    this.store.check();
     const generation = ++this.generation;
     clearTimeout(this.timer);
     const response = await this.post('/auth/github/device', {});
@@ -33,13 +41,14 @@ export class TeamAuth {
       if (Date.now() >= deadline) { this.notify('expired'); return; }
       try {
         const result = await this.post('/auth/github/poll', { deviceCode: device.deviceCode });
-        if (generation !== this.generation) return;
         if (result.status === 200) {
           const tokens = await result.json() as Tokens;
-          if (generation !== this.generation) return;
           if (!tokens.accessToken || !tokens.refreshToken) throw new Error('invalid response');
+          if (generation !== this.generation) { await this.revoke(tokens); return; }
+          try { this.store.save(tokens); } catch { await this.revoke(tokens); if (generation === this.generation) this.notify('storage_error'); return; }
           this.tokens = tokens; this.notify('authenticated'); return;
         }
+        if (generation !== this.generation) return;
         if (result.status === 403) { this.notify('denied'); return; }
         if (result.status === 410) { this.notify('expired'); return; }
         if (result.status === 429) {
@@ -48,48 +57,78 @@ export class TeamAuth {
           interval = Math.max(interval, typeof retry === 'number' && Number.isFinite(retry) ? retry : interval + 5);
         } else if (result.status !== 202) throw new Error('poll failed');
         if (generation === this.generation) this.timer = setTimeout(() => void poll(interval), interval * 1000);
-      } catch {
-        if (generation === this.generation) this.notify('expired');
-      }
+      } catch { if (generation === this.generation) this.notify('expired'); }
     };
     this.timer = setTimeout(() => void poll(device.interval), device.interval * 1000);
     return { userCode: device.userCode, verificationUri: device.verificationUri };
   }
-  me(): Promise<Me | null> {
-    if (this.meRequest) return this.meRequest;
-    const request = this.loadMe();
-    this.meRequest = request;
-    void request.finally(() => { if (this.meRequest === request) this.meRequest = null; }).catch(() => {});
-    return request;
+  private async revoke(tokens: Tokens): Promise<void> {
+    try { await this.post('/auth/logout', { refreshToken: tokens.refreshToken }, tokens.accessToken); } catch { /* Best effort for a cancelled or unsaved session. */ }
   }
-  private async loadMe(): Promise<Me | null> {
-    if (!this.tokens) return null;
+  private refresh(): Promise<boolean> {
+    if (this.refreshRequest) return this.refreshRequest;
     const generation = this.generation;
-    let response = await this.request(`${this.baseUrl}/me`, { headers: { Authorization: `Bearer ${this.tokens.accessToken}` }, redirect: 'error' });
-    if (response.status === 401 && generation === this.generation && this.tokens) {
-      const refresh = await this.post('/auth/refresh', { refreshToken: this.tokens.refreshToken });
-      if (!refresh.ok) {
-        if (generation === this.generation) { this.tokens = null; this.notify('logged_out'); }
-        return null;
+    const tokens = this.tokens;
+    const run = (async () => {
+      if (!tokens) return false;
+      const response = await this.post('/auth/refresh', { refreshToken: tokens.refreshToken });
+      if (!response.ok) {
+        if (response.status === 401 && generation === this.generation) { this.store.clear(); this.tokens = null; this.notify('logged_out'); }
+        if (response.status !== 401) throw new Error('인증 세션을 갱신하지 못했습니다.');
+        return false;
       }
-      const rotated = await refresh.json() as Tokens;
-      if (generation !== this.generation) {
-        await this.post('/auth/logout', { refreshToken: rotated.refreshToken }, rotated.accessToken).catch(() => {});
-        return null;
+      const rotated = await response.json() as Tokens;
+      if (!rotated.accessToken || !rotated.refreshToken) throw new Error('인증 세션 응답을 확인할 수 없습니다.');
+      if (generation !== this.generation) { await this.revoke(rotated); return false; }
+      try { this.store.save(rotated); } catch {
+        this.tokens = null; this.store.clear(); await this.revoke(rotated); this.notify('logged_out');
+        throw new Error('인증 세션을 안전하게 저장하지 못했습니다.');
       }
       this.tokens = rotated;
-      response = await this.request(`${this.baseUrl}/me`, { headers: { Authorization: `Bearer ${this.tokens.accessToken}` }, redirect: 'error' });
+      return true;
+    })();
+    this.refreshRequest = run;
+    void run.finally(() => { if (this.refreshRequest === run) this.refreshRequest = null; }).catch(() => {});
+    return run;
+  }
+  async authorized(path: string, init: RequestInit = {}): Promise<Response> {
+    this.load();
+    if (!this.tokens) throw new Error('로그인이 필요합니다.');
+    const generation = this.generation;
+    const send = (token: string) => this.request(`${this.baseUrl}${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` }, redirect: 'error' });
+    const token = this.tokens.accessToken;
+    let response = await send(token);
+    if (response.status === 401 && generation === this.generation) {
+      if (this.tokens?.accessToken !== token || await this.refresh()) {
+        if (generation !== this.generation || !this.tokens) throw new Error('로그인이 취소되었습니다.');
+        response = await send(this.tokens.accessToken);
+      }
     }
+    if (generation !== this.generation) throw new Error('로그인이 취소되었습니다.');
+    return response;
+  }
+  async me(): Promise<Me | null> {
+    this.load();
+    if (!this.tokens) return null;
+    const response = await this.authorized('/me');
+    if (response.status === 401 && !this.tokens) return null;
     if (!response.ok) throw new Error('로그인 정보를 가져올 수 없습니다.');
-    const me = await response.json() as Me;
-    return generation === this.generation ? me : null;
+    return await response.json() as Me;
   }
   async logout(): Promise<void> {
+    this.load();
     ++this.generation; clearTimeout(this.timer);
-    const tokens = this.tokens; this.tokens = null; this.notify('logged_out');
-    if (tokens) {
-      const response = await this.post('/auth/logout', { refreshToken: tokens.refreshToken }, tokens.accessToken);
-      if (!response.ok) throw new Error('서버 세션을 폐기하지 못했습니다.');
-    }
+    let failure = false;
+    try {
+      if (this.tokens) {
+        let response = await this.post('/auth/logout', { refreshToken: this.tokens.refreshToken }, this.tokens.accessToken);
+        if (response.status === 401 && await this.refresh() && this.tokens) {
+          response = await this.post('/auth/logout', { refreshToken: this.tokens.refreshToken }, this.tokens.accessToken);
+        }
+        if (!response.ok) failure = true;
+      }
+    } catch { failure = true; }
+    this.store.clear(); this.tokens = null; this.notify('logged_out');
+    if (failure) throw new Error('서버 세션을 폐기하지 못했습니다.');
   }
 }

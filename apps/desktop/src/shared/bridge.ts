@@ -1,4 +1,4 @@
-import type { CadoraAPI } from '@cadora/protocol';
+import type { CadoraAPI, Workspace, WorkspaceType, Role } from '@cadora/protocol';
 
 /**
  * preload가 renderer에 여는 `window.cadora`의 골격 단계 타입.
@@ -9,8 +9,11 @@ import type { CadoraAPI } from '@cadora/protocol';
  * 아직 구현되지 않은 메서드를 존재하는 것처럼 선언하지 않도록 각 기능은 선택 속성이다.
  */
 export interface CadoraBridge extends Omit<Partial<CadoraAPI>, 'team' | 'on'> {
-  readonly team: Pick<CadoraAPI['team'], 'login' | 'me' | 'logout'>;
-  onAuthChanged(callback: (status: import('@cadora/protocol').CadoraEvents['team:authChanged']['status']) => void): () => void;
+  readonly team: Pick<CadoraAPI['team'], 'login' | 'me' | 'logout' | 'listMembers' | 'updateMemberRole' | 'removeMember' | 'listInvites' | 'revokeInvite' | 'invite' | 'previewInvite' | 'getPrivacy' | 'setShareTaskTitle'> & {
+    createRemoteWorkspace(input: { name: string; type: WorkspaceType }): Promise<Workspace>;
+    listRemoteWorkspaces(): Promise<(Workspace & { myRole: Role })[]>;
+  };
+  onAuthChanged(callback: (status: import('@cadora/protocol').CadoraEvents['team:authChanged']['status'] | 'storage_error') => void): () => void;
   /** 'win32' | 'darwin' | 'linux' — 운영체제별 화면 처리에 쓴다. */
   readonly platform: string;
   /** @cadora/protocol의 PROTOCOL_VERSION. */

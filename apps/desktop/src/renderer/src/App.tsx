@@ -1,3 +1,4 @@
+import { TeamPanel } from './TeamPanel';
 import { useEffect, useState } from 'react';
 import type { Me } from '@cadora/protocol';
 
@@ -38,7 +39,9 @@ export function App() {
     {status === 'pending' && <p>GitHub 승인을 기다리고 있습니다.</p>}
     {status === 'expired' && <p>로그인이 만료되었거나 연결할 수 없습니다. 다시 시도하세요.</p>}
     {status === 'denied' && <p>로그인이 거부되었습니다. 다시 시도할 수 있습니다.</p>}
-    {status === 'error' && <p>로그인을 처리할 수 없습니다. 서버 연결을 확인하세요.</p>}
+    {status === 'storage_error' && <p>안전한 저장소에 인증 세션을 저장할 수 없습니다.</p>}
+    {status === 'error' && <p>로그인을 처리할 수 없습니다. 서버 연결과 운영체제의 안전한 저장소를 확인하세요.</p>}
     {status === 'logout_error' && <p>서버 세션을 폐기하지 못했습니다. 연결을 확인하세요.</p>}
+    {me && <TeamPanel />}
   </main>;
 }
