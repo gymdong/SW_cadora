@@ -164,9 +164,15 @@ public class ExperimentalSocket implements WebSocketConfigurer {
         synchronized boolean install(AutoCloseable handle) { if(closed) { try { handle.close(); } catch(Exception ignored) {} return false; } registration=handle; return true; }
         void receive(TeamCommitBoundary.Change change) {
             if(change.recipientId()!=null && !change.recipientId().equals(connection.principal)) return;
-            var result=buffer.append(new SnapshotBuffer.Change(change.revision(),change.eventSeq(),change.message()));
+            String data=change.message(); JsonNode message=json.readTree(data);
+            if(message.has("t") && message.get("t").asString().equals("alert")) {
+                ObjectNode changed=json.createObjectNode(); changed.put("t","state.changed"); changed.put("workspaceId",workspace); changed.put("stateRevision",Long.toString(change.revision())); changed.putArray("resources").add("alerts"); data=json.writeValueAsString(changed);
+            }
+            final String deliverData=data;
+            final String liveData=change.liveMessage()!=null?change.liveMessage():change.message();
+            var result=buffer.append(new SnapshotBuffer.Change(change.revision(),change.eventSeq(),deliverData));
             if(result==SnapshotBuffer.Append.OVERFLOW) { connection.enqueue(() -> { close(); error(connection,"resync_required",rid,workspace); }); }
-            else if(result==SnapshotBuffer.Append.LIVE) connection.enqueue(() -> { if(!connection.sendAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),() -> change.liveMessage()!=null?change.liveMessage():change.message())) close(); });
+            else if(result==SnapshotBuffer.Append.LIVE) connection.enqueue(() -> { if(!connection.sendAuthorized(workspace,() -> subscriptions.allowed(workspace,connection.token),() -> liveData)) close(); });
         }
         void close() { AutoCloseable handle; ScheduledFuture<?> timer; synchronized(this) { if(closed) return; closed=true; buffer.invalidate(); handle=registration; registration=null; timer=expiry; expiry=null; }
             if(timer!=null) timer.cancel(false); if(handle!=null) try { handle.close(); } catch(Exception ignored) {} connection.recoveries.remove(workspace,this); synchronized(connection) { if(!connection.teams.containsKey(workspace)) connection.removePresence(workspace); } }

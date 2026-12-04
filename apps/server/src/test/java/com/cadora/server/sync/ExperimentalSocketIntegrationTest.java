@@ -227,14 +227,34 @@ class ExperimentalSocketIntegrationTest {
         assertThat(http.send(request,HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(409);
         event.put("id",UUID.randomUUID().toString()); store.publish(user,event);
         boundary.commit(ws,() -> { db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws); db.update("UPDATE workspaces SET state_revision=state_revision+1 WHERE id=?",ws); long rev=db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws); return new TeamCommitBoundary.Result<>(true,new TeamCommitBoundary.Change(rev,null,"{\"t\":\"state.changed\",\"workspaceId\":\""+ws+"\",\"stateRevision\":\""+rev+"\",\"resources\":[\"config\"]}")); });
+        boundary.commit(ws,() -> {
+            db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws);
+            db.update("UPDATE workspaces SET state_revision=state_revision+1 WHERE id=?",ws);
+            long rev=db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws);
+            String alert="{\"t\":\"alert\",\"alert\":{\"id\":\"buffered-alert\"}}";
+            String caused="{\"t\":\"alert.caused\",\"alertId\":\"buffered-alert\",\"recipientId\":\"recipient\",\"type\":\"db\"}";
+            return new TeamCommitBoundary.Result<>(true,new TeamCommitBoundary.Change(rev,null,alert,user),java.util.List.of(new TeamCommitBoundary.Change(rev,null,caused,user)));
+        });
         socket.sendText("{\"t\":\"snapshot.apply\",\"rid\":\"bad\",\"workspaceId\":\""+ws+"\",\"snapshotToken\":\""+recovery+"\",\"snapshotSeq\":\"7\",\"stateRevision\":\"1\"}",true).join();
         assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("code").asString()).isEqualTo("snapshot_invalid");
         socket.sendText("{\"t\":\"snapshot.apply\",\"rid\":\"s2\",\"workspaceId\":\""+ws+"\",\"snapshotToken\":\""+recovery+"\",\"snapshotSeq\":\"6\",\"stateRevision\":\"2\"}",true).join();
         var after=json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)); assertThat(after.get("t").asString()).isEqualTo("event"); assertThat(after.get("seq").asString()).isEqualTo("7");
         assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isEqualTo("state.changed");
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isEqualTo("state.changed");
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isEqualTo("alert.caused");
         assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isEqualTo("snapshot.ready");
         event.put("id",UUID.randomUUID().toString()); store.publish(user,event);
         assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("seq").asString()).isEqualTo("8");
+        boundary.commit(ws,() -> {
+            db.queryForObject("SELECT id FROM workspaces WHERE id=? FOR UPDATE",String.class,ws);
+            db.update("UPDATE workspaces SET state_revision=state_revision+1 WHERE id=?",ws);
+            long rev=db.queryForObject("SELECT state_revision FROM workspaces WHERE id=?",Long.class,ws);
+            String alert="{\"t\":\"alert\",\"alert\":{\"id\":\"test-alert\"}}";
+            String caused="{\"t\":\"alert.caused\",\"alertId\":\"test-alert\",\"recipientId\":\"recipient\",\"type\":\"db\"}";
+            return new TeamCommitBoundary.Result<>(true,new TeamCommitBoundary.Change(rev,null,alert,user),java.util.List.of(new TeamCommitBoundary.Change(rev,null,caused,user)));
+        });
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isEqualTo("alert");
+        assertThat(json.readTree(listener.messages.poll(5,TimeUnit.SECONDS)).get("t").asString()).isEqualTo("alert.caused");
         socket.sendClose(1000,"done").join();
     }
     @Test void unknownRunEventStaysPrivateAndOnlyItsAuthorReceivesMismatchNotice() throws Exception {
