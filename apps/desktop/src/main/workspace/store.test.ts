@@ -56,4 +56,24 @@ describe('WorkspaceStore', () => {
     expect(next.state).toBe('active'); expect((await store.list()).map(w => w.state)).toEqual(['sleep', 'active']);
   });
 
+  it('preserves previously accepted long names until they are explicitly renamed', async () => {
+    const file = await setup(); const store = new WorkspaceStore(file); const ws = await store.create(input);
+    const data = JSON.parse(await readFile(file, 'utf8')); data.workspaces[0].name = '옛'.repeat(150); await writeFile(file, JSON.stringify(data));
+    const reopened = new WorkspaceStore(file);
+    expect((await reopened.list())[0].name).toBe('옛'.repeat(150));
+    await reopened.update(ws.id, { settings: { aiScope: { tabs: true, files: false, terminal: false } } });
+    expect((await reopened.list())[0].name).toBe('옛'.repeat(150));
+    await expect(reopened.update(ws.id, { name: '새'.repeat(101) })).rejects.toThrow();
+    expect((await reopened.update(ws.id, { name: '정상 이름' })).name).toBe('정상 이름');
+    expect((await new WorkspaceStore(file).list())[0].name).toBe('정상 이름');
+  });
+  it('persists personal scripts and validates their shared contract', async () => {
+    const file = await setup(); const store = new WorkspaceStore(file);
+    const script = { id: 'build', name: 'Build', command: 'npm run build', autoStart: false, requiresApproval: true };
+    const ws = await store.create({ ...input, settings: { ...input.settings, scripts: [script] } });
+    expect((await new WorkspaceStore(file).list())[0].settings.scripts).toEqual([script]);
+    await expect(store.update(ws.id, { settings: { scripts: [script, script] } })).rejects.toThrow();
+    expect((await store.list())[0].settings.scripts).toEqual([script]);
+  });
+
 });

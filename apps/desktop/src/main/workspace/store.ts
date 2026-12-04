@@ -2,18 +2,22 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { z } from 'zod';
-import { workspaceNameSchema, type LocalWorkspace } from '@cadora/protocol';
+import { sharedConfigSchema, workspaceNameSchema, type LocalWorkspace } from '@cadora/protocol';
 
 const settings = z.strictObject({
   localPath: z.string().min(1), partition: z.string(), downloadDir: z.string().min(1),
   privateTabs: z.array(z.strictObject({ id: z.string(), title: z.string(), url: z.string() })),
   // Plaintext environment values must not be persisted before safeStorage integration.
   env: z.array(z.strictObject({ name: z.string().min(1), secretRef: z.string().optional() })),
+  scripts: sharedConfigSchema.shape.scripts.optional(),
   aiScope: z.strictObject({ tabs: z.boolean(), files: z.boolean(), terminal: z.boolean() }),
 });
 const name = workspaceNameSchema;
 const type = z.enum(['DEV_TEAM', 'ASSIGNMENT', 'CONTEST', 'CUSTOM']);
-const item = z.strictObject({ id: z.string().uuid(), kind: z.enum(['personal', 'team']), remoteId: z.string().optional(), name, type, state: z.enum(['active', 'background', 'sleep']), settings, appliedConfigVersion: z.number().int().nonnegative().optional() });
+// Files written by the earlier release allowed up to 200 UTF-16 units. Preserve
+// those names until the user replaces them; new and edited names use the contract.
+const storedName = z.string().min(1).max(200).refine(value => value.trim() === value);
+const item = z.strictObject({ id: z.string().uuid(), kind: z.enum(['personal', 'team']), remoteId: z.string().optional(), name: storedName, type, state: z.enum(['active', 'background', 'sleep']), settings, appliedConfigVersion: z.number().int().nonnegative().optional() });
 const database = z.strictObject({ version: z.literal(1), workspaces: z.array(item) }).refine(v => new Set(v.workspaces.map(w => w.id)).size === v.workspaces.length && v.workspaces.filter(w => w.state === 'active').length <= 1);
 const createInput = z.strictObject({ name, type, settings });
 const patchInput = z.strictObject({ name: name.optional(), settings: settings.partial().optional() }).refine(v => v.name !== undefined || v.settings !== undefined);
