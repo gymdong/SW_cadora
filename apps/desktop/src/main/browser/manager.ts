@@ -21,6 +21,14 @@ export class BrowserManager {
   private async persist(wsId: string): Promise<void> {
     await this.saveTabs(wsId, [...this.tabs.values()].filter(t => t.workspaceId === wsId).map(({ id, title, url }) => ({ id, title, url })));
   }
+  private notifyError(wsId: string, operation: 'save_tabs' | 'download'): void {
+    const win = this.getWindow();
+    if (win && !win.isDestroyed()) win.webContents.send('browser:error', { wsId, operation });
+  }
+  private persistAfterNavigation(tab: Tab): void {
+    void this.run(async () => { if (this.tabs.get(tab.id) === tab) await this.persist(tab.workspaceId); })
+      .catch(() => this.notifyError(tab.workspaceId, 'save_tabs'));
+  }
   private async workspace(id: string): Promise<LocalWorkspace> {
     const ws = (await this.list()).find(w => w.id === id);
     if (!ws) throw new Error('not_found');
@@ -72,11 +80,11 @@ export class BrowserManager {
           item.setSavePath(savedTo);
           const path = savedTo;
           item.once('done', (_event, state) => {
-            if (state !== 'completed') { try { unlinkSync(path); } catch { /* best effort */ } return; }
+            if (state !== 'completed') { try { unlinkSync(path); } catch { /* best effort */ } this.notifyError(wsId, 'download'); return; }
             const win = this.getWindow();
             if (win && !win.isDestroyed()) win.webContents.send('download:done', { wsId, fileName: basename(path), savedTo: path });
           });
-        } catch { if (savedTo) { try { unlinkSync(savedTo); } catch { /* best effort */ } } event.preventDefault(); }
+        } catch { if (savedTo) { try { unlinkSync(savedTo); } catch { /* best effort */ } } event.preventDefault(); this.notifyError(wsId, 'download'); }
       });
     }
     const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false } });
@@ -88,16 +96,16 @@ export class BrowserManager {
     view.webContents.on('did-navigate', (_event, address) => {
       if (!isExternalHttpUrl(address)) return;
       tab.url = address;
-      void this.run(async () => { if (this.tabs.get(tab.id) === tab) await this.persist(wsId); }).catch(() => undefined);
+      this.persistAfterNavigation(tab);
     });
     view.webContents.on('did-navigate-in-page', (_event, address, isMainFrame) => {
       if (!isMainFrame || !isExternalHttpUrl(address)) return;
       tab.url = address;
-      void this.run(async () => { if (this.tabs.get(tab.id) === tab) await this.persist(wsId); }).catch(() => undefined);
+      this.persistAfterNavigation(tab);
     });
     view.webContents.on('page-title-updated', (_event, title) => {
       tab.title = title;
-      void this.run(async () => { if (this.tabs.get(tab.id) === tab) await this.persist(wsId); }).catch(() => undefined);
+      this.persistAfterNavigation(tab);
     });
     void view.webContents.loadURL(url).catch(() => undefined);
     return tab;

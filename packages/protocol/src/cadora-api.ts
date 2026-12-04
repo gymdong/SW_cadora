@@ -35,6 +35,7 @@ export interface CadoraEvents {
   'team:inviteReceived': { code: string };
   'team:authChanged': { status: 'pending' | 'authenticated' | 'expired' | 'denied' | 'logged_out' };
   'download:done': { wsId: string; fileName: string; savedTo: string };
+  'browser:error': { wsId: string; operation: 'save_tabs' | 'download' };
   'process:state': ProcessInfo;
   'agent:status': { runId: string; status: AgentStatus; last?: string };
   'file:changed': { wsId: string; relativePath: string; category: string; branch: string };

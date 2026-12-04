@@ -15,6 +15,11 @@ export function App() {
   useEffect(() => {
     if (api) void api.list().then(setItems).catch(() => setError('워크스페이스 목록을 불러오지 못했습니다.'));
   }, [api]);
+  useEffect(() => window.cadora.on?.('browser:error', ({ wsId, operation }) => {
+    const workspace = items.find(item => item.id === wsId);
+    const label = workspace ? `워크스페이스 ${workspace.name}의 ` : '워크스페이스의 ';
+    setError(label + (operation === 'save_tabs' ? '탭 변경을 저장하지 못했습니다. 재시작 후 이전 탭이 복원될 수 있습니다.' : '다운로드를 완료하지 못했습니다. 다운로드 폴더와 연결을 확인해 주세요.'));
+  }), [items]);
   async function run(action: () => Promise<unknown>) {
     setBusy(true); setError('');
     try { await action(); await refresh(); } catch (e) { setError(typeof e === 'object' && e !== null && 'message' in e && typeof e.message === 'string' ? e.message : '요청을 처리하지 못했습니다.'); }
