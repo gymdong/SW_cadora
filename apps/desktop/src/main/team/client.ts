@@ -18,7 +18,7 @@ export class TeamClient {
     return response.status === 204 ? undefined : response.json();
   }
   async createRemoteWorkspace(input: { name: string; type: WorkspaceType }) {
-    const value = workspaceCreateSchema.parse(input);
+    const value = workspaceCreateSchema.omit({ config: true }).parse(input);
     return workspaceSchema.parse(await this.call('/workspaces', 'POST', value));
   }
   async listRemoteWorkspaces() {

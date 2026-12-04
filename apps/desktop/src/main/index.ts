@@ -1,9 +1,10 @@
 import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { TeamClient } from './team/client';
 import { SafeSessionStore } from './team/session-store';
 import { TeamAuth } from './team/auth';
-import { isAllowedAppNavigation, isExternalHttpUrl } from './security';
+import { isAllowedAppNavigation, isExternalHttpUrl, isTrustedAppSender } from './security';
 
 // 모든 renderer(앱 화면, 이후 워크스페이스 브라우저 뷰 포함)를 샌드박스로 띄운다. app ready 전에 불러야 한다.
 app.enableSandbox();
@@ -51,14 +52,20 @@ function createMainWindow(): BrowserWindow {
 }
 
 void app.whenReady().then(() => {
+  let mainWindow: BrowserWindow | null = null;
+  const openMainWindow = () => {
+    mainWindow = createMainWindow();
+    mainWindow.on('closed', () => { mainWindow = null; });
+  };
   const serverUrl = process.env['CADORA_SERVER_URL'] ?? 'http://127.0.0.1:8080';
   const store = new SafeSessionStore(join(app.getPath('userData'), 'team-session.enc'), new URL(serverUrl).origin, safeStorage);
   const auth = new TeamAuth(serverUrl, (status) => {
-    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('team:authChanged', status);
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('team:authChanged', status);
   }, store);
   const team = new TeamClient(auth);
   const trusted = (event: Electron.IpcMainInvokeEvent) => {
-    if (!BrowserWindow.getAllWindows().some((win) => win.webContents === event.sender && event.senderFrame === win.webContents.mainFrame)) throw new Error('허용되지 않은 요청입니다.');
+    const frame = event.senderFrame;
+    if (!isTrustedAppSender(event.sender, frame, frame?.url ?? '', mainWindow?.webContents ?? null, mainWindow?.webContents.mainFrame ?? null, pathToFileURL(join(__dirname, '../renderer/index.html')).href, devServerUrl)) throw new Error('허용되지 않은 요청입니다.');
   };
   ipcMain.handle('team:login', async (event) => {
     trusted(event);
@@ -79,10 +86,10 @@ void app.whenReady().then(() => {
   ipcMain.handle('team:previewInvite', (e, code) => { trusted(e); return team.previewInvite(code); });
   ipcMain.handle('team:getPrivacy', (e, ws) => { trusted(e); return team.getPrivacy(ws); });
   ipcMain.handle('team:setShareTaskTitle', (e, ws, on) => { trusted(e); return team.setShareTaskTitle(ws, on); });
-  createMainWindow();
+  openMainWindow();
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    if (!mainWindow) openMainWindow();
   });
 });
 

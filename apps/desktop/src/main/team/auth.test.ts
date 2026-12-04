@@ -70,6 +70,92 @@ describe('team device authentication', () => {
     await expect(auth.login()).rejects.toThrow('안전한 저장소');
     expect(fetcher).not.toHaveBeenCalled();
   });
+  it('coalesces concurrent refresh and uses the rotated token for logout', async () => {
+    const store = memory();
+    store.save({ accessToken: 'old', refreshToken: 'old-refresh' });
+    let release!: (response: Response) => void;
+    let started!: () => void;
+    const pending = new Promise<Response>((resolve) => { release = resolve; });
+    const refreshStarted = new Promise<void>((resolve) => { started = resolve; });
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      void init;
+      if (url.endsWith('/auth/refresh')) { started(); return pending; }
+      if (url.endsWith('/auth/logout')) return new Response(null, { status: 204 });
+      return response({}, 401);
+    });
+    const auth = new TeamAuth('https://server.example', vi.fn(), store, fetcher as unknown as typeof fetch);
+    const first = auth.authorized('/one').catch(() => null);
+    const second = auth.authorized('/two').catch(() => null);
+    await refreshStarted;
+    const logout = auth.logout();
+    await expect(auth.authorized('/three')).rejects.toThrow();
+    release(response({ accessToken: 'new', refreshToken: 'rotated' }));
+    await Promise.all([first, second, logout]);
+    const refreshCalls = fetcher.mock.calls.filter(([url]) => url.endsWith('/auth/refresh'));
+    const logoutCalls = fetcher.mock.calls.filter(([url]) => url.endsWith('/auth/logout'));
+    expect(refreshCalls).toHaveLength(1);
+    expect(logoutCalls).toHaveLength(1);
+    const logoutInit = logoutCalls[0][1] as RequestInit;
+    expect(JSON.parse(logoutInit.body as string)).toEqual({ refreshToken: 'rotated' });
+    expect(store.load()).toBeNull();
+  });
+  it('deletes the local session and reports server logout failure', async () => {
+    const store = memory();
+    store.save({ accessToken: 'old', refreshToken: 'original' });
+    const notify = vi.fn();
+    const auth = new TeamAuth('https://server.example', notify, store, vi.fn().mockRejectedValue(new Error('offline')));
+    await expect(auth.logout()).rejects.toThrow('서버 세션');
+    expect(store.load()).toBeNull();
+    expect(notify).toHaveBeenLastCalledWith('logged_out');
+  });
+  it('reports a local deletion failure and stops using the in-memory session', async () => {
+    const store = memory();
+    store.save({ accessToken: 'old', refreshToken: 'original' });
+    const notify = vi.fn();
+    const auth = new TeamAuth('https://server.example', notify, { ...store, clear: () => { throw new Error('disk'); } }, vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+    await expect(auth.logout()).rejects.toThrow('삭제하지 못했습니다');
+    expect(notify).toHaveBeenLastCalledWith('storage_error');
+    expect(await auth.me()).toBeNull();
+  });
+  it('revokes a token returned after the device code expires', async () => {
+    vi.useFakeTimers();
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { release = resolve; });
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ ...device, expiresIn: 6 })).mockReturnValueOnce(pending).mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const notify = vi.fn();
+    const store = memory();
+    const auth = new TeamAuth('https://server.example', notify, store, fetcher);
+    await auth.login();
+    await vi.advanceTimersByTimeAsync(7000);
+    release(response({ accessToken: 'a', refreshToken: 'r' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.load()).toBeNull();
+    expect(notify).toHaveBeenLastCalledWith('expired');
+    expect(fetcher.mock.calls[2][0]).toContain('/auth/logout');
+  });
+  it('revokes a newly issued session if secure storage fails', async () => {
+    vi.useFakeTimers();
+    const store = { ...memory(), save: () => { throw new Error('disk'); } };
+    const notify = vi.fn();
+    const fetcher = vi.fn().mockResolvedValueOnce(response(device)).mockResolvedValueOnce(response({ accessToken: 'a', refreshToken: 'r' })).mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const auth = new TeamAuth('https://server.example', notify, store, fetcher);
+    await auth.login();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(notify).toHaveBeenLastCalledWith('storage_error');
+    expect(await auth.me()).toBeNull();
+    expect(fetcher.mock.calls[2][0]).toContain('/auth/logout');
+  });
+  it('revokes a rotated token even when both saving and deleting fail', async () => {
+    const store = memory();
+    store.save({ accessToken: 'old', refreshToken: 'original' });
+    const notify = vi.fn();
+    const fetcher = vi.fn().mockResolvedValueOnce(response({}, 401)).mockResolvedValueOnce(response({ accessToken: 'new', refreshToken: 'rotated' })).mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const auth = new TeamAuth('https://server.example', notify, { ...store, save: () => { throw new Error('disk'); }, clear: () => { throw new Error('disk'); } }, fetcher);
+    await expect(auth.me()).rejects.toThrow('삭제하지 못했습니다');
+    expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual({ refreshToken: 'rotated' });
+    expect(notify).toHaveBeenLastCalledWith('storage_error');
+    expect(await auth.me()).toBeNull();
+  });
   it('reports denial and refuses insecure remote servers', async () => {
     vi.useFakeTimers();
     expect(() => new TeamAuth('http://server.example', vi.fn(), memory())).toThrow();

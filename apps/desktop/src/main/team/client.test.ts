@@ -15,6 +15,15 @@ describe('team server IPC client', () => {
     await expect(team.listMembers('../other')).rejects.toThrow();
     expect(authorized).toHaveBeenCalledTimes(2);
   });
+  it('rejects extra team data and malformed invite or member input before network access', async () => {
+    const authorized = vi.fn();
+    const team = new TeamClient({ authorized } as unknown as TeamAuth);
+    await expect(team.createRemoteWorkspace({ name: 'Team', type: 'DEV_TEAM', config: { localPath: '/private' } } as never)).rejects.toThrow();
+    await expect(team.previewInvite('../private')).rejects.toThrow();
+    await expect(team.updateMemberRole('team', 'member', 'OWNER' as never)).rejects.toThrow();
+    await expect(team.setShareTaskTitle('team', 'yes' as never)).rejects.toThrow();
+    expect(authorized).not.toHaveBeenCalled();
+  });
   it('maps expired invites and denied access without exposing server response contents', async () => {
     const authorized = vi.fn().mockResolvedValueOnce(response({ error: { message: 'secret' } }, 410)).mockResolvedValueOnce(response({}, 403));
     const team = new TeamClient({ authorized } as unknown as TeamAuth);
