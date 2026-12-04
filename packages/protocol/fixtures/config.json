@@ -231,5 +231,343 @@
         "extraIgnore": []
       }
     }
+  },
+  {
+    "kind": "shared",
+    "valid": true,
+    "value": {
+      "repo": {
+        "url": "https://github.com/team/repo.git",
+        "baseBranch": "main"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": true,
+    "value": {
+      "repo": {
+        "url": "ssh://github.com/team/repo.git",
+        "baseBranch": "main"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": {
+        "url": "--upload-pack=calc.exe",
+        "baseBranch": "main"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": {
+        "url": "-oProxyCommand=calc@host:repo",
+        "baseBranch": "main"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": {
+        "url": "file:///etc/passwd",
+        "baseBranch": "main"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": {
+        "url": "ext::sh",
+        "baseBranch": "main"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": true,
+    "value": {
+      "repo": {
+        "url": "git@github.com:team/repo.git",
+        "baseBranch": "feature/로그인"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": {
+        "url": "git@github.com:team/repo.git",
+        "baseBranch": "-x"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": {
+        "url": "git@github.com:team/repo.git",
+        "baseBranch": "a..b"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": {
+        "url": "git@github.com:team/repo.git",
+        "baseBranch": "topic.lock"
+      },
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": true,
+    "value": {
+      "repo": null,
+      "scripts": [],
+      "pinnedTabs": [
+        {
+          "id": "t1",
+          "title": "링크",
+          "url": "https://example.com/docs"
+        }
+      ],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": true,
+    "value": {
+      "repo": null,
+      "scripts": [],
+      "pinnedTabs": [
+        {
+          "id": "t1",
+          "title": "링크",
+          "url": "http://localhost:3000"
+        }
+      ],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": null,
+      "scripts": [],
+      "pinnedTabs": [
+        {
+          "id": "t1",
+          "title": "링크",
+          "url": "javascript:alert(1)"
+        }
+      ],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": null,
+      "scripts": [],
+      "pinnedTabs": [
+        {
+          "id": "t1",
+          "title": "링크",
+          "url": "file:///C:/Windows"
+        }
+      ],
+      "materials": [],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": null,
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [
+        {
+          "id": "m1",
+          "title": "자료",
+          "url": "data:text/html,x"
+        }
+      ],
+      "services": [],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "shared",
+    "valid": false,
+    "value": {
+      "repo": null,
+      "scripts": [],
+      "pinnedTabs": [],
+      "materials": [],
+      "services": [
+        {
+          "id": "s1",
+          "name": "설정",
+          "url": "ms-settings:"
+        }
+      ],
+      "aiRules": null,
+      "secrets": [],
+      "watch": {
+        "extraIgnore": []
+      }
+    }
+  },
+  {
+    "kind": "viewer",
+    "valid": false,
+    "value": {
+      "repo": null,
+      "pinnedTabs": [
+        {
+          "id": "t1",
+          "title": "링크",
+          "url": "vbscript:x"
+        }
+      ],
+      "materials": [],
+      "services": []
+    }
   }
 ]

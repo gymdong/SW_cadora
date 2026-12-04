@@ -45,6 +45,7 @@ case "${1:-}" in
       echo "MYSQL_ROOT_PASSWORD=$(rnd 24)"
       echo "CADORA_AUTH_SIGNING_KEY=$(rnd 48)"
       echo "CADORA_AUTH_GITHUB_CLIENT_ID="
+      echo "CADORA_AUTH_ALLOWED_GITHUB_IDS="
       echo "CADORA_HTTP_PORT=80"
     } > .env
     echo ".env를 만들었어요(권한 600, 값은 출력하지 않음). GitHub Client ID는 .env에 직접 넣으세요."

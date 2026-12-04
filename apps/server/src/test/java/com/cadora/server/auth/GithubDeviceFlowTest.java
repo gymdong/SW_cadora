@@ -34,6 +34,6 @@ class GithubDeviceFlowTest {
         flow.start();clock.advance(5);provider.response="{\"error\":\"access_denied\"}";assertThat(flow.poll("device").status()).isEqualTo("denied");
         flow.start();clock.advance(60);assertThat(flow.poll("device").status()).isEqualTo("expired");
         provider.fail=true;assertThatThrownBy(flow::start).isInstanceOf(GithubDeviceFlow.Unavailable.class);
-        assertThatThrownBy(()->new GithubDeviceFlow("",provider,clock).start()).isInstanceOf(GithubDeviceFlow.Unavailable.class);
+        assertThatThrownBy(()->new GithubDeviceFlow("",provider,clock).start()).isInstanceOf(GithubDeviceFlow.NotConfigured.class);
     }
 }

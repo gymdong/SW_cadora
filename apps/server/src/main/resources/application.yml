@@ -15,3 +15,7 @@ spring:
       hibernate.jdbc.time_zone: UTC
   flyway:
     enabled: true
+  servlet:
+    multipart:
+      # API는 JSON만 받는다. 업로드 파싱(임시 파일)을 끈다.
+      enabled: false
