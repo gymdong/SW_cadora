@@ -1,5 +1,7 @@
 import { app, BrowserWindow, shell } from 'electron';
 import { join } from 'node:path';
+import { WorkspaceStore } from './workspace/store';
+import { registerWorkspaceIpc } from './workspace/ipc';
 import { isAllowedAppNavigation, isExternalHttpUrl } from './security';
 
 // 모든 renderer(앱 화면, 이후 워크스페이스 브라우저 뷰 포함)를 샌드박스로 띄운다. app ready 전에 불러야 한다.
@@ -48,10 +50,11 @@ function createMainWindow(): BrowserWindow {
 }
 
 void app.whenReady().then(() => {
-  createMainWindow();
+  let mainWindow: BrowserWindow | undefined = createMainWindow();
+  registerWorkspaceIpc(new WorkspaceStore(join(app.getPath('userData'), 'workspaces.json')), () => mainWindow);
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow();
   });
 });
 
