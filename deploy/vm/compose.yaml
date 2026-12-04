@@ -1,0 +1,66 @@
+# 팀 서버(Java/Spring Boot + MySQL)를 VM 한 대에 Docker로 띄우는 설정이다.
+# 로컬 개발은 저장소 루트의 compose.yaml을 쓴다. 사용법은 README.md를 따른다.
+#
+# 흐름: VM 플랫폼의 HTTPS 주소(TLS 종료) → VM 웹 포트(CADORA_HTTP_PORT, 기본 80) → server 컨테이너 4000
+# MySQL은 호스트 포트를 열지 않고 내부 네트워크로만 접속한다. 데이터는 mysql_data 볼륨에 남는다.
+name: cadora
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: cadora
+      MYSQL_USER: cadora
+      MYSQL_PASSWORD: ${DB_PASSWORD:?.env에 DB_PASSWORD가 없어요. ./deploy.sh --init 으로 만드세요}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?.env에 MYSQL_ROOT_PASSWORD가 없어요}
+      TZ: UTC
+    command: ["--default-time-zone=+00:00"]
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    logging: *logging
+
+  server:
+    build:
+      context: ../../apps/server
+      labels:
+        org.opencontainers.image.revision: ${CADORA_GIT_SHA:-unknown}
+    image: cadora-server:latest
+    restart: unless-stopped
+    environment:
+      # production 프로필에서는 개발 로그인이 켜지지 않는다(DevLoginPolicy).
+      SPRING_PROFILES_ACTIVE: production
+      DB_URL: jdbc:mysql://mysql:3306/cadora?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+      DB_USERNAME: cadora
+      DB_PASSWORD: ${DB_PASSWORD:?.env에 DB_PASSWORD가 없어요}
+      # 없으면 인증·팀 API가 아예 등록되지 않는다(@ConditionalOnProperty). 32바이트 이상.
+      CADORA_AUTH_SIGNING_KEY: ${CADORA_AUTH_SIGNING_KEY:?.env에 CADORA_AUTH_SIGNING_KEY가 없어요}
+      # GitHub OAuth App Client ID(비밀값 아님). 비어 있으면 로그인 시작이 503 provider_unavailable이다.
+      CADORA_AUTH_GITHUB_CLIENT_ID: ${CADORA_AUTH_GITHUB_CLIENT_ID:-}
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "${CADORA_HTTP_PORT:-80}:4000"
+    # 실행 이미지에 curl이 없어 bash로 확인한다. 인증 API가 살아 있으면 토큰 없는 /v1/me가 401이다.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/4000 && printf 'GET /v1/me HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 401 '"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    logging: *logging
+
+volumes:
+  mysql_data:
