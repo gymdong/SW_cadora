@@ -24,7 +24,7 @@ public final class SnapshotValidator {
     public static boolean valid(JsonNode n) {
         if (!fields(n, "workspaceId", "snapshotSeq", "stateRevision", "config", "members", "activeRuns", "alerts", "generatedAt") || !id(n.get("workspaceId")) || !SequenceValidator.valid(n.get("snapshotSeq")) || !string(n.get("stateRevision")) || !n.get("stateRevision").asString().matches("0|[1-9][0-9]*") || !config(n.get("config")) || !n.get("members").isArray() || !n.get("activeRuns").isArray() || !n.get("alerts").isArray() || !date(n.get("generatedAt"))) return false;
         for (JsonNode item : n.get("members")) if (!DomainValidator.member(item)) return false;
-        for (JsonNode item : n.get("activeRuns")) if (!run(item)) return false;
+        for (JsonNode item : n.get("activeRuns")) if (!run(item) || !item.get("runStatus").asString().equals("running")) return false;
         for (JsonNode item : n.get("alerts")) if (!ServerWsValidator.alert(item)) return false;
         return true;
     }
