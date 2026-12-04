@@ -7,6 +7,8 @@
  *   Windows 기본 ConPTY는 터미널을 닫거나 셸이 끝날 때마다 conhost.exe가 하나씩 앱을 끌 때까지 남았다
  *   (40번 열고 닫으면 40개). 들어 있는 ConPTY는 같은 순서로 닫아도, 셸이 스스로 끝나도 남지 않는다.
  *   DLL을 불러오지 못하면(백신이 막는 등) 기본 ConPTY로 띄운다.
+ * - node-pty 1.1.0은 useConptyDll일 때 출력 중계 Worker(스레드 하나·약 11MB)를 끝내지 않는 경우가 있다
+ *   (셸이 스스로 끝났을 때, 셸을 먼저 끈 뒤 kill()해서 출력이 더 오지 않을 때). 그래서 닫거나 끝나면 직접 끝낸다(releaseConout).
  * - 출력은 16ms 단위로 묶어 화면에 보내고, 다시 그릴 때를 위해 최근 출력 일부를 보관한다.
  *   보관은 조각 배열로 해서 출력이 올 때마다 20만 자를 복사하지 않는다.
  */
@@ -92,6 +94,19 @@ export function killTree(pid: number): Promise<void> {
   });
 }
 
+/**
+ * 출력 중계 Worker를 끝낸다(node-pty 1.1.0 내부 필드. 버전이 바뀌어 없으면 아무것도 하지 않는다).
+ * dispose()는 남은 출력을 1초 기다린 뒤 Worker를 끝내고, 여러 번 불려도 된다.
+ */
+export function releaseConout(proc: pty.IPty): void {
+  const agent = (proc as unknown as { _agent?: { _conoutSocketWorker?: { dispose?: () => void } } })._agent;
+  try {
+    agent?._conoutSocketWorker?.dispose?.();
+  } catch {
+    /* 이미 끝났다 */
+  }
+}
+
 function spawnPty(spec: SpawnSpec): pty.IPty {
   const options = { name: 'xterm-256color', cols: 100, rows: 28, cwd: spec.cwd, env: spec.env };
   if (process.platform !== 'win32') return pty.spawn(spec.file, spec.args, options);
@@ -131,6 +146,7 @@ export class TerminalManager {
     });
     proc.onExit(({ exitCode }) => {
       info.alive = false;
+      releaseConout(proc);
       // 아직 묶어 두고 보내지 않은 마지막 출력을 먼저 보내고 종료 표시를 붙인다.
       flush();
       const tail = `\r\n\x1b[90m[프로세스 종료 · 코드 ${exitCode}]\x1b[0m\r\n`;
@@ -207,6 +223,7 @@ export class TerminalManager {
     } catch {
       /* 이미 닫혔다 */
     }
+    releaseConout(t.proc);
   }
 
   async closeWorkspace(wsId: string): Promise<void> {
