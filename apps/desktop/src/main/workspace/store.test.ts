@@ -28,4 +28,32 @@ describe('WorkspaceStore', () => {
     const file = await setup(); await writeFile(file, '{broken'); const store = new WorkspaceStore(file);
     await expect(store.create(input)).rejects.toThrow(); expect(await readFile(file, 'utf8')).toBe('{broken');
   });
+  it('uses the shared Unicode name limit for creation and updates', async () => {
+    const file = await setup(); const store = new WorkspaceStore(file);
+    const ws = await store.create({ ...input, name: `  ${'😀'.repeat(100)}  ` });
+    expect(ws.name).toBe('😀'.repeat(100));
+    await expect(store.create({ ...input, name: '😀'.repeat(101) })).rejects.toThrow();
+    expect((await store.update(ws.id, { name: `  ${'a'.repeat(99)}😀  ` })).name).toBe(`${'a'.repeat(99)}😀`);
+    const before = await readFile(file, 'utf8');
+    await expect(store.update(ws.id, { name: `${'a'.repeat(100)}😀` })).rejects.toThrow();
+    expect(await readFile(file, 'utf8')).toBe(before);
+    expect((await new WorkspaceStore(file).list())[0].name).toBe(`${'a'.repeat(99)}😀`);
+  });
+  it('keeps an active workspace when setting state and permits changing inactive ones', async () => {
+    const file = await setup(); const store = new WorkspaceStore(file);
+    const a = await store.create(input); const b = await store.create({ ...input, name: 'B' });
+    for (const state of ['background', 'sleep']) {
+      await expect(store.setState(a.id, state)).rejects.toThrow('active_workspace');
+      expect((await new WorkspaceStore(file).list()).map(w => w.state)).toEqual(['active', 'background']);
+    }
+    await store.setState(b.id, 'sleep'); await store.activate(b.id); await store.setState(a.id, 'sleep');
+    expect((await new WorkspaceStore(file).list()).map(w => w.state)).toEqual(['sleep', 'active']);
+  });
+  it('creates an active workspace when recovering a legacy list with none active', async () => {
+    const file = await setup(); const store = new WorkspaceStore(file); await store.create(input);
+    const data = JSON.parse(await readFile(file, 'utf8')); data.workspaces[0].state = 'sleep'; await writeFile(file, JSON.stringify(data));
+    const next = await store.create({ ...input, name: 'B' });
+    expect(next.state).toBe('active'); expect((await store.list()).map(w => w.state)).toEqual(['sleep', 'active']);
+  });
+
 });

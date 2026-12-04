@@ -13,8 +13,8 @@ export function registerWorkspaceIpc(store: WorkspaceStore, getWindow: () => Bro
       if (event.sender !== getWindow()?.webContents || event.senderFrame !== event.sender.mainFrame) return { ok: false, error: { code: 'forbidden', message: '허용되지 않은 요청입니다.' } };
       try { return { ok: true, value: await (operation as (...args: unknown[]) => Promise<unknown>)(...args) }; }
       catch (error) {
-        const code = error instanceof ZodError ? 'invalid_input' : error instanceof Error && error.message === 'not_found' ? 'not_found' : 'internal_error';
-        return { ok: false, error: { code, message: code === 'invalid_input' ? '입력값을 확인해 주세요.' : code === 'not_found' ? '워크스페이스를 찾을 수 없습니다.' : '워크스페이스 저장소에 접근하지 못했습니다.' } };
+        const code = error instanceof ZodError ? 'invalid_input' : error instanceof Error && error.message === 'not_found' ? 'not_found' : error instanceof Error && error.message === 'active_workspace' ? 'active_workspace' : 'internal_error';
+        return { ok: false, error: { code, message: code === 'invalid_input' ? '입력값을 확인해 주세요.' : code === 'not_found' ? '워크스페이스를 찾을 수 없습니다.' : code === 'active_workspace' ? '먼저 다른 워크스페이스로 전환해 주세요.' : '워크스페이스 저장소에 접근하지 못했습니다.' } };
       }
     });
   }

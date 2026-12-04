@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { z } from 'zod';
-import type { LocalWorkspace } from '@cadora/protocol';
+import { workspaceNameSchema, type LocalWorkspace } from '@cadora/protocol';
 
 const settings = z.strictObject({
   localPath: z.string().min(1), partition: z.string(), downloadDir: z.string().min(1),
@@ -11,7 +11,7 @@ const settings = z.strictObject({
   env: z.array(z.strictObject({ name: z.string().min(1), secretRef: z.string().optional() })),
   aiScope: z.strictObject({ tabs: z.boolean(), files: z.boolean(), terminal: z.boolean() }),
 });
-const name = z.string().trim().min(1).max(200);
+const name = workspaceNameSchema;
 const type = z.enum(['DEV_TEAM', 'ASSIGNMENT', 'CONTEST', 'CUSTOM']);
 const item = z.strictObject({ id: z.string().uuid(), kind: z.enum(['personal', 'team']), remoteId: z.string().optional(), name, type, state: z.enum(['active', 'background', 'sleep']), settings, appliedConfigVersion: z.number().int().nonnegative().optional() });
 const database = z.strictObject({ version: z.literal(1), workspaces: z.array(item) }).refine(v => new Set(v.workspaces.map(w => w.id)).size === v.workspaces.length && v.workspaces.filter(w => w.state === 'active').length <= 1);
@@ -39,7 +39,7 @@ export class WorkspaceStore {
   list(): Promise<LocalWorkspace[]> { return this.run(() => this.read()); }
   create(input: unknown): Promise<LocalWorkspace> { return this.run(async () => {
     const data = createInput.parse(input); const all = await this.read(); const id = randomUUID();
-    const ws: LocalWorkspace = { id, kind: 'personal', name: data.name, type: data.type, state: all.length ? 'background' : 'active', settings: { ...data.settings, partition: `persist:ws_${id}` } };
+    const ws: LocalWorkspace = { id, kind: 'personal', name: data.name, type: data.type, state: all.some(w => w.state === 'active') ? 'background' : 'active', settings: { ...data.settings, partition: `persist:ws_${id}` } };
     all.push(ws); await this.save(all); return ws;
   }); }
   update(rawId: unknown, rawPatch: unknown): Promise<LocalWorkspace> { return this.run(async () => {
@@ -57,7 +57,9 @@ export class WorkspaceStore {
     for (const w of all) if (w.state === 'active') w.state = 'background'; ws.state = 'active'; await this.save(all);
   }); }
   setState(rawId: unknown, rawState: unknown): Promise<void> { return this.run(async () => {
-    const id = idInput.parse(rawId); const state = z.enum(['background', 'sleep']).parse(rawState); const all = await this.read(); this.find(all, id).state = state; await this.save(all);
+    const id = idInput.parse(rawId); const state = z.enum(['background', 'sleep']).parse(rawState); const all = await this.read(); const ws = this.find(all, id);
+    if (ws.state === 'active') throw new Error('active_workspace');
+    ws.state = state; await this.save(all);
   }); }
   private find(all: LocalWorkspace[], id: string): LocalWorkspace { const ws = all.find(w => w.id === id); if (!ws) throw new Error('not_found'); return ws; }
 }
