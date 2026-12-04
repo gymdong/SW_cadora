@@ -49,6 +49,11 @@ export function safeAvatarUrl(raw: string | null | undefined): string | null {
   }
 }
 
+/** 사용자가 할 일이 정해진 서버 오류 코드(API.md §1.1): 서버 원문 대신 이 안내를 보여 준다. */
+const GUIDE: Record<string, string> = {
+  provider_unavailable: '팀 서버에 GitHub 로그인이 아직 설정되지 않았어요. 설정될 때까지는 아래 "로그인 없이 이 PC 기능만 쓰기"로 사용할 수 있어요.',
+};
+
 export class AuthError extends Error {
   constructor(
     readonly code: string,
@@ -416,7 +421,10 @@ export class AuthService {
 
   private replyError(r: Reply, fallback: string): AuthError {
     const e = errorOf(r.data);
-    return new AuthError(e.code ?? `http_${r.status}`, e.message ? `${fallback} (${e.message})` : `${fallback} (HTTP ${r.status})`);
+    const code = e.code ?? `http_${r.status}`;
+    const guide = GUIDE[code];
+    if (guide) return new AuthError(code, guide);
+    return new AuthError(code, e.message ? `${fallback} (${e.message})` : `${fallback} (HTTP ${r.status})`);
   }
 
   private async call(base: string, method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown, bearer?: string): Promise<Reply> {

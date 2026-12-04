@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import { PROTOCOL_VERSION } from '@cadora/protocol';
 import type { CadoraBridge, CadoraEventName } from '../shared/bridge';
 import { splitForIpc } from '../shared/ipc-chunks';
+import { ipcErrorMessage } from '../shared/ipc-error';
 
 // main은 터미널 입력을 메시지 하나에 65,536자까지만 받는다(ipc.ts). 긴 붙여넣기는 나눠 보낸다(IPC가 순서를 지킨다).
 const TERMINAL_WRITE_CHUNK = 32768;
@@ -24,8 +25,8 @@ const EVENTS: readonly CadoraEventName[] = [
 
 const call = <T>(channel: string, ...args: unknown[]) =>
   ipcRenderer.invoke(`cadora:${channel}`, ...args).catch((err: unknown) => {
-    // "Error invoking remote method 'x': Error: 메시지" → "메시지"
-    const msg = err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err);
+    // "Error invoking remote method 'x': AuthError: 메시지" → "메시지"
+    const msg = err instanceof Error ? ipcErrorMessage(err.message) : String(err);
     throw new Error(msg);
   }) as Promise<T>;
 

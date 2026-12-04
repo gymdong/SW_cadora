@@ -193,7 +193,11 @@ describe('Device Flow 로그인', () => {
     const provider = setup({
       'POST /auth/github/device': () => ({ status: 503, body: { error: { code: 'provider_unavailable', message: 'Device Flow가 꺼져 있어요' } } }),
     });
-    await expect(provider.auth.login()).rejects.toMatchObject({ code: 'provider_unavailable', message: expect.stringContaining('Device Flow') });
+    // 서버 원문(영어일 수 있음) 대신 할 일을 알려 준다: 관리자 설정을 기다리거나 로그인 없이 쓰기
+    const err = await provider.auth.login().catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'provider_unavailable', message: expect.stringContaining('로그인 없이 이 PC 기능만 쓰기') });
+    expect((err as Error).message).not.toContain('provider_unavailable');
+    expect((err as Error).message).not.toContain('Device Flow가 꺼져 있어요');
   });
 });
 
