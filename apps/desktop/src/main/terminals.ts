@@ -3,7 +3,12 @@
  * - 워크스페이스 폴더에서 PowerShell을 띄우고, 허용 목록 환경변수 + 그 워크스페이스 환경변수만 넘긴다.
  * - 종료는 스파이크 #20 결과대로 "프로세스 트리 종료(taskkill /T /F) → pty.kill()"로 한다.
  *   taskkill만 하면 의사 콘솔(conhost)이 남고, pty.kill()은 콘솔에 붙은 프로세스만 끈다.
+ * - Windows는 node-pty에 들어 있는 ConPTY(conpty.dll·OpenConsole.exe)를 쓴다(useConptyDll).
+ *   Windows 기본 ConPTY는 터미널을 닫거나 셸이 끝날 때마다 conhost.exe가 하나씩 앱을 끌 때까지 남았다
+ *   (40번 열고 닫으면 40개). 들어 있는 ConPTY는 같은 순서로 닫아도, 셸이 스스로 끝나도 남지 않는다.
+ *   DLL을 불러오지 못하면(백신이 막는 등) 기본 ConPTY로 띄운다.
  * - 출력은 16ms 단위로 묶어 화면에 보내고, 다시 그릴 때를 위해 최근 출력 일부를 보관한다.
+ *   보관은 조각 배열로 해서 출력이 올 때마다 20만 자를 복사하지 않는다.
  */
 import { execFile } from 'node:child_process';
 import * as pty from 'node-pty';
@@ -13,11 +18,39 @@ import { userShell } from './shell-path';
 import { newId } from './workspaces';
 
 const BACKLOG_LIMIT = 200_000;
+/** 끝난 에이전트 터미널은 워크스페이스마다 이만큼만 남긴다(나머지는 오래된 것부터 닫는다). */
+export const KEEP_EXITED_AGENT_TERMINALS = 20;
+
+/** 최근 출력: 조각 배열 + 전체 길이. 앞쪽 조각을 버려서 BACKLOG_LIMIT 안팎으로 유지한다. */
+export class Backlog {
+  private chunks: string[] = [];
+  private size = 0;
+
+  constructor(private readonly limit = BACKLOG_LIMIT) {}
+
+  push(data: string): void {
+    if (!data) return;
+    this.chunks.push(data);
+    this.size += data.length;
+    while (this.chunks.length > 1 && this.size - this.chunks[0]!.length >= this.limit) this.size -= this.chunks.shift()!.length;
+    // 아주 작은 조각이 많이 쌓이면 한 번 합쳐 둔다(배열 길이도 제한).
+    if (this.chunks.length > 1024) {
+      const joined = this.text();
+      this.chunks = [joined];
+      this.size = joined.length;
+    }
+  }
+
+  text(): string {
+    const s = this.chunks.join('');
+    return s.length > this.limit ? s.slice(-this.limit) : s;
+  }
+}
 
 interface Term {
   info: TerminalInfo;
   proc: pty.IPty;
-  backlog: string;
+  backlog: Backlog;
   pending: string;
   flushTimer: NodeJS.Timeout | null;
   onExit?: (code: number) => void;
@@ -59,17 +92,21 @@ export function killTree(pid: number): Promise<void> {
   });
 }
 
+function spawnPty(spec: SpawnSpec): pty.IPty {
+  const options = { name: 'xterm-256color', cols: 100, rows: 28, cwd: spec.cwd, env: spec.env };
+  if (process.platform !== 'win32') return pty.spawn(spec.file, spec.args, options);
+  try {
+    return pty.spawn(spec.file, spec.args, { ...options, useConptyDll: true });
+  } catch {
+    return pty.spawn(spec.file, spec.args, options);
+  }
+}
+
 export class TerminalManager {
   private readonly terms = new Map<string, Term>();
 
   spawn(spec: SpawnSpec): TerminalInfo {
-    const proc = pty.spawn(spec.file, spec.args, {
-      name: 'xterm-256color',
-      cols: 100,
-      rows: 28,
-      cwd: spec.cwd,
-      env: spec.env,
-    });
+    const proc = spawnPty(spec);
     const info: TerminalInfo = {
       termId: newId('term'),
       wsId: spec.wsId,
@@ -78,24 +115,26 @@ export class TerminalManager {
       runId: spec.runId,
       alive: true,
     };
-    const term: Term = { info, proc, backlog: '', pending: '', flushTimer: null, onExit: spec.onExit };
+    const term: Term = { info, proc, backlog: new Backlog(), pending: '', flushTimer: null, onExit: spec.onExit };
     this.terms.set(info.termId, term);
+    const flush = () => {
+      if (term.flushTimer) clearTimeout(term.flushTimer);
+      term.flushTimer = null;
+      const chunk = term.pending;
+      term.pending = '';
+      if (chunk) emit('terminal:data', { termId: info.termId, data: chunk });
+    };
     proc.onData((data) => {
-      term.backlog = (term.backlog + data).slice(-BACKLOG_LIMIT);
+      term.backlog.push(data);
       term.pending += data;
-      if (!term.flushTimer) {
-        term.flushTimer = setTimeout(() => {
-          term.flushTimer = null;
-          const chunk = term.pending;
-          term.pending = '';
-          if (chunk) emit('terminal:data', { termId: info.termId, data: chunk });
-        }, 16);
-      }
+      if (!term.flushTimer) term.flushTimer = setTimeout(flush, 16);
     });
     proc.onExit(({ exitCode }) => {
       info.alive = false;
+      // 아직 묶어 두고 보내지 않은 마지막 출력을 먼저 보내고 종료 표시를 붙인다.
+      flush();
       const tail = `\r\n\x1b[90m[프로세스 종료 · 코드 ${exitCode}]\x1b[0m\r\n`;
-      term.backlog += tail;
+      term.backlog.push(tail);
       emit('terminal:data', { termId: info.termId, data: tail });
       this.publish(spec.wsId);
       term.onExit?.(exitCode);
@@ -134,7 +173,16 @@ export class TerminalManager {
   }
 
   backlog(termId: string): string {
-    return this.terms.get(termId)?.backlog ?? '';
+    return this.terms.get(termId)?.backlog.text() ?? '';
+  }
+
+  /** 끝난 에이전트 터미널을 워크스페이스마다 keep개만 남기고 오래된 것부터 닫는다. 닫은 termId를 돌려준다. */
+  pruneExitedAgents(wsId: string, keep = KEEP_EXITED_AGENT_TERMINALS): string[] {
+    const exited = [...this.terms.values()].filter((t) => t.info.wsId === wsId && t.info.kind === 'agent' && !t.info.alive);
+    const drop = exited.slice(0, Math.max(0, exited.length - keep)).map((t) => t.info.termId);
+    for (const id of drop) this.terms.delete(id);
+    if (drop.length) this.publish(wsId);
+    return drop;
   }
 
   /** 트리 종료 → pty 닫기 → 목록에서 뺀다. */

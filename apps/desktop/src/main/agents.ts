@@ -2,14 +2,18 @@
  * AgentManager(#28·#35, FR-11·13): Claude Code를 워크스페이스 폴더에서 실행하고 상태를 hook으로 받는다(PtyRuntime, API.md §5.4).
  * - 실행마다 run ID와 토큰을 새로 만들고, 환경변수(CADORA_HOOK_*)로 넘긴다. 토큰은 화면에 보내지 않는다.
  * - 워크스페이스 폴더의 .claude/settings.local.json에 Cadora hook을 합쳐 넣는다(기존 설정은 보존).
- *   이 파일은 .git/info/exclude에 추가해 커밋되지 않게 한다(API.md §4.1).
+ *   이 파일은 그 폴더가 속한 git 저장소의 info/exclude에 추가해 커밋되지 않게 한다(API.md §4.1).
+ *   워크스페이스가 저장소의 하위 폴더여도 저장소 맨 위를 찾아 그 기준 경로로 넣는다.
+ * - Windows에서는 cmd.exe로 claude를 띄운다. cmd.exe는 실행 파일을 PATH보다 현재 폴더(워크스페이스)에서 먼저 찾아서,
+ *   저장소에 claude.cmd가 들어 있으면 진짜 Claude Code 대신 그 파일이 실행된다. 그래서 NoDefaultCurrentDirectoryInExePath를
+ *   항상 넣는다(워크스페이스 환경변수로 바꿀 수 없다).
  * - 작업 제목은 Cadora의 메타데이터일 뿐 명령줄로 넘기지 않는다(명령 주입 방지). 프롬프트는 사용자가 터미널에 직접 입력한다.
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { AgentRunInfo, AgentStatus } from '../shared/bridge';
-import { baseEnv, withWorkspaceEnv } from './env';
+import { baseEnv, EXE_CWD_GUARD, setEnvVar, withWorkspaceEnv } from './env';
 import { emit } from './events';
 import type { HookEvent, HookReceiver } from './hooks';
 import type { TerminalManager } from './terminals';
@@ -26,6 +30,60 @@ export function which(cmd: string): Promise<string | null> {
   });
 }
 
+/** gitignore 문법에서 특별한 글자를 이스케이프한다(경로에 공백·대괄호 등이 있어도 그 파일 하나만 가리키게). */
+export function gitignoreLiteral(rel: string): string {
+  let out = rel.replace(/[\\*?[\]]/g, (c) => `\\${c}`);
+  if (/^[#!]/.test(out)) out = `\\${out}`;
+  return out.replace(/ +$/, (sp) => sp.replace(/ /g, '\\ '));
+}
+
+/**
+ * dir이 속한 git 저장소를 찾는다: 저장소 맨 위 폴더와 git이 읽는 info/exclude 파일.
+ * .git이 파일이면(worktree·submodule) 그 gitdir을 따라가고, worktree는 공통 폴더(commondir)의 exclude를 쓴다. 없으면 null.
+ */
+export function findGitExclude(dir: string): { top: string; exclude: string } | null {
+  let cur = resolve(dir);
+  for (let i = 0; i < 64; i++) {
+    const dotGit = join(cur, '.git');
+    try {
+      const st = statSync(dotGit);
+      if (st.isDirectory()) return { top: cur, exclude: join(dotGit, 'info', 'exclude') };
+      if (st.isFile()) {
+        const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'));
+        if (!m) return null;
+        const gitdir = isAbsolute(m[1]!) ? m[1]! : resolve(cur, m[1]!);
+        let common = gitdir;
+        try {
+          const c = readFileSync(join(gitdir, 'commondir'), 'utf8').trim();
+          if (c) common = isAbsolute(c) ? c : resolve(gitdir, c);
+        } catch {
+          /* submodule: commondir 없음 */
+        }
+        return { top: cur, exclude: join(common, 'info', 'exclude') };
+      }
+    } catch {
+      /* 이 폴더에는 .git이 없다 */
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+  return null;
+}
+
+/** settings.local.json을 저장소의 info/exclude에 넣는다(이미 있으면 그대로). 저장소가 아니면 아무것도 하지 않는다. */
+export function excludeFromGit(file: string): void {
+  const found = findGitExclude(dirname(file));
+  if (!found) return;
+  const rel = relative(found.top, file).split('\\').join('/');
+  if (!rel || rel.startsWith('../')) return;
+  const line = rel === '.claude/settings.local.json' ? rel : `/${gitignoreLiteral(rel)}`;
+  const cur = existsSync(found.exclude) ? readFileSync(found.exclude, 'utf8') : '';
+  if (cur.split(/\r?\n/).includes(line)) return;
+  mkdirSync(dirname(found.exclude), { recursive: true });
+  appendFileSync(found.exclude, `${cur.endsWith('\n') || !cur ? '' : '\n'}${line}\n`);
+}
+
 interface Run {
   info: AgentRunInfo;
   /** 프로세스(pty)가 끝났다. 이후에는 어떤 hook도 상태를 바꾸지 않는다. */
@@ -36,6 +94,9 @@ export class AgentManager {
   private readonly runs = new Map<string, Run>();
   private claudePath: string | null = null;
   private nodePath: string | null = null;
+  private detected: () => void = () => undefined;
+  /** detect()가 끝나면 풀린다. macOS는 로그인 셸 PATH를 읽은 뒤에 찾으므로 창을 띄운 뒤에 끝날 수 있다. */
+  private readonly ready = new Promise<void>((r) => (this.detected = r));
 
   constructor(
     private readonly workspaces: WorkspaceManager,
@@ -48,7 +109,16 @@ export class AgentManager {
   }
 
   async detect(): Promise<void> {
-    [this.claudePath, this.nodePath] = await Promise.all([which('claude'), which('node')]);
+    try {
+      [this.claudePath, this.nodePath] = await Promise.all([which('claude'), which('node')]);
+    } finally {
+      this.detected();
+    }
+  }
+
+  /** claude·node 찾기가 끝날 때까지 기다린다(런타임 정보·에이전트 실행 전에). */
+  whenReady(): Promise<void> {
+    return this.ready;
   }
 
   get claudeAvailable(): boolean {
@@ -76,12 +146,10 @@ export class AgentManager {
     if (merged === null) return false;
     mkdirSync(dir, { recursive: true });
     if (merged !== existing) writeFileSync(file, merged, 'utf8');
-    const exclude = join(root, '.git', 'info', 'exclude');
-    if (existsSync(join(root, '.git', 'info'))) {
-      const cur = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
-      if (!cur.split(/\r?\n/).includes('.claude/settings.local.json')) {
-        appendFileSync(exclude, `${cur.endsWith('\n') || !cur ? '' : '\n'}.claude/settings.local.json\n`);
-      }
+    try {
+      excludeFromGit(file);
+    } catch {
+      /* exclude 파일을 쓰지 못해도 실행은 계속한다 */
     }
     return true;
   }
@@ -108,6 +176,7 @@ export class AgentManager {
 
   async start(wsId: string, input: { tool: 'claude'; taskTitle: string }): Promise<AgentRunInfo> {
     if (input.tool !== 'claude') throw new Error('지금은 Claude Code만 실행할 수 있어요.');
+    if (!this.claudePath) await this.ready; // 앱을 막 켠 직후: claude 찾기가 끝날 때까지
     if (!this.claudePath) throw new Error('Claude Code(claude)를 찾지 못했어요. 설치 후 Cadora를 다시 켜 주세요.');
     const taskTitle = validateName(input.taskTitle);
     const ws = this.workspaces.get(wsId);
@@ -116,6 +185,8 @@ export class AgentManager {
     const token = observe === 'hooks' ? this.hooks.register(runId, wsId, ws.localPath) : '';
     const env = withWorkspaceEnv(baseEnv(), await this.workspaces.envValues(wsId));
     if (token) Object.assign(env, { CADORA_HOOK_URL: this.hooks.url, CADORA_HOOK_TOKEN: token, CADORA_RUN_ID: runId });
+    // 저장소에 들어 있는 claude.cmd·claude.exe가 진짜 claude 대신 실행되지 않게 한다(맨 마지막에 넣어 덮어쓸 수 없게).
+    if (process.platform === 'win32') setEnvVar(env, EXE_CWD_GUARD, '1');
     const now = new Date().toISOString();
     const run: Run = {
       info: { runId, wsId, tool: 'claude', taskTitle, termId: '', status: 'starting', observe, startedAt: now, lastActivityAt: now },
@@ -150,7 +221,15 @@ export class AgentManager {
     }
     run.info.termId = term.termId;
     this.publish(run);
+    this.prune(wsId);
     return { ...run.info };
+  }
+
+  /** 끝난 실행은 워크스페이스마다 최근 것만 남긴다(터미널 기록과 함께). */
+  private prune(wsId: string): void {
+    for (const termId of this.terminals.pruneExitedAgents(wsId)) {
+      for (const [id, r] of this.runs) if (r.info.termId === termId && r.ended) this.runs.delete(id);
+    }
   }
 
   async stop(runId: string): Promise<void> {

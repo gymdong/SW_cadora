@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // agents.ts → workspaces.ts가 electron을 불러온다. 이 시험은 Electron 없이 돈다.
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir() }, safeStorage: { isEncryptionAvailable: () => false } }));
 
-const { AgentManager } = await import('./agents');
+const { AgentManager, excludeFromGit, findGitExclude, gitignoreLiteral } = await import('./agents');
 type HookListener = (e: { runId: string; wsId: string; signal: unknown }) => void;
 
 const dirs: string[] = [];
@@ -14,7 +14,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function setup(spawn: (spec: { onExit?: (code: number) => void }) => { termId: string }) {
+function setup(spawn: (spec: { onExit?: (code: number) => void; env?: Record<string, string> }) => { termId: string }, wsEnv: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'cadora-agent-'));
   dirs.push(dir);
   let listener: HookListener = () => {};
@@ -25,8 +25,8 @@ function setup(spawn: (spec: { onExit?: (code: number) => void }) => { termId: s
     register: () => 'token',
     unregister: (id: string) => unregistered.push(id),
   };
-  const workspaces = { get: () => ({ localPath: dir }), envValues: async () => ({}) };
-  const m = new AgentManager(workspaces as never, { spawn, stop: async () => {} } as never, hooks as never, join(dir, 'relay.cjs'), () => {});
+  const workspaces = { get: () => ({ localPath: dir }), envValues: async () => wsEnv };
+  const m = new AgentManager(workspaces as never, { spawn, stop: async () => {}, pruneExitedAgents: () => [] } as never, hooks as never, join(dir, 'relay.cjs'), () => {});
   Object.assign(m, { claudePath: 'claude' }); // detect()(where.exe claude) 대신
   return { m, hook: (runId: string, signal: unknown) => listener({ runId, wsId: 'ws1', signal }), unregistered };
 }
@@ -62,5 +62,68 @@ describe('에이전트 실행 상태', () => {
     await expect(m.start('ws1', { tool: 'claude', taskTitle: '작업' })).rejects.toThrow('spawn failed');
     expect(m.list('ws1')).toEqual([]);
     expect(unregistered).toHaveLength(1);
+  });
+});
+
+describe('에이전트 실행 보안', () => {
+  it('Windows: 저장소의 claude.cmd가 대신 실행되지 않게 실행 파일 찾기 보호를 넣고, 워크스페이스 값으로 끌 수 없다', async () => {
+    const real = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      let env: Record<string, string> | undefined;
+      const { m } = setup(
+        (spec) => {
+          env = spec.env;
+          return { termId: 'term1' };
+        },
+        { NoDefaultCurrentDirectoryInExePath: '0', nodefaultcurrentdirectoryinexepath: '', OPENAI_API_KEY: 'sk-x' },
+      );
+      await m.start('ws1', { tool: 'claude', taskTitle: '작업' });
+      const guard = Object.entries(env ?? {}).filter(([k]) => k.toLowerCase() === 'nodefaultcurrentdirectoryinexepath');
+      expect(guard).toEqual([['NoDefaultCurrentDirectoryInExePath', '1']]);
+      expect(env?.['OPENAI_API_KEY']).toBe('sk-x');
+    } finally {
+      Object.defineProperty(process, 'platform', { value: real });
+    }
+  });
+});
+
+describe('hook 설정 파일을 git에서 빼기', () => {
+  const tmp = () => {
+    const d = mkdtempSync(join(tmpdir(), 'cadora-git-'));
+    dirs.push(d);
+    return d;
+  };
+
+  it('워크스페이스가 저장소의 하위 폴더여도 저장소 맨 위의 exclude에 그 경로로 넣는다(한 번만)', () => {
+    const root = tmp();
+    mkdirSync(join(root, '.git', 'info'), { recursive: true });
+    const ws = join(root, 'apps', 'web app');
+    mkdirSync(join(ws, '.claude'), { recursive: true });
+    const file = join(ws, '.claude', 'settings.local.json');
+    excludeFromGit(file);
+    excludeFromGit(file);
+    const lines = readFileSync(join(root, '.git', 'info', 'exclude'), 'utf8').split('\n').filter(Boolean);
+    expect(lines).toEqual(['/apps/web app/.claude/settings.local.json']);
+  });
+
+  it('저장소 맨 위면 예전과 같은 줄을 쓰고, worktree(.git 파일)는 공통 폴더의 exclude를 쓴다', () => {
+    const main = tmp();
+    mkdirSync(join(main, '.git', 'worktrees', 'wt1'), { recursive: true });
+    writeFileSync(join(main, '.git', 'worktrees', 'wt1', 'commondir'), '../..\n');
+    const wt = tmp();
+    writeFileSync(join(wt, '.git'), `gitdir: ${join(main, '.git', 'worktrees', 'wt1')}\n`);
+    expect(findGitExclude(join(wt, 'src'))).toEqual({ top: wt, exclude: join(main, '.git', 'info', 'exclude') });
+    excludeFromGit(join(wt, '.claude', 'settings.local.json'));
+    expect(readFileSync(join(main, '.git', 'info', 'exclude'), 'utf8')).toBe('.claude/settings.local.json\n');
+  });
+
+  it('저장소가 아니면 아무것도 쓰지 않고, gitignore 특수 문자는 이스케이프한다', () => {
+    const plain = tmp();
+    expect(findGitExclude(plain)?.top ?? null).not.toBe(plain);
+    expect(gitignoreLiteral('a[1]/b*?.json')).toBe('a\\[1\\]/b\\*\\?.json');
+    expect(gitignoreLiteral('#x/y')).toBe('\\#x/y');
+    expect(gitignoreLiteral('!x')).toBe('\\!x');
+    expect(gitignoreLiteral('dir /a ')).toBe('dir /a\\ ');
   });
 });

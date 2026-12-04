@@ -16,6 +16,7 @@
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
+import { EXE_CWD_GUARD, exeGuardAddedByCadora } from './env';
 
 export const EXTERNAL_APPS = ['vscode', 'discord'] as const;
 export type ExternalApp = (typeof EXTERNAL_APPS)[number];
@@ -35,13 +36,18 @@ export interface LaunchPlan {
 const DROP_PREFIX = ['electron_', 'npm_', 'cadora_', 'vscode_', 'chrome_'];
 const DROP_EXACT = new Set(['node_options', 'node_env', 'init_cwd', 'term_program', 'term_program_version']);
 
-/** 외부 앱에 넘길 환경변수. Windows 환경변수 이름은 대소문자를 가리지 않으므로 소문자로 비교한다. */
-export function launchEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+/**
+ * 외부 앱에 넘길 환경변수. Windows 환경변수 이름은 대소문자를 가리지 않으므로 소문자로 비교한다.
+ * Cadora가 앱 프로세스에 넣은 NoDefaultCurrentDirectoryInExePath(env.ts guardExeLookup)는 빼서,
+ * VS Code 터미널 등 사용자의 다른 프로그램 동작은 바꾸지 않는다(사용자가 직접 정한 값은 그대로 넘긴다).
+ */
+export function launchEnv(source: NodeJS.ProcessEnv = process.env, dropExeGuard = exeGuardAddedByCadora()): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(source)) {
     if (typeof v !== 'string') continue;
     const key = k.toLowerCase();
     if (DROP_EXACT.has(key) || DROP_PREFIX.some((p) => key.startsWith(p))) continue;
+    if (dropExeGuard && key === EXE_CWD_GUARD.toLowerCase()) continue;
     out[k] = v;
   }
   return out;

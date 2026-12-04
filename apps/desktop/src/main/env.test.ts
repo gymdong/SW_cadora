@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { baseEnv, withWorkspaceEnv } from './env';
+import { baseEnv, EXE_CWD_GUARD, guardExeLookup, isReservedEnvName, withWorkspaceEnv } from './env';
+import { launchEnv } from './apps';
 
 describe('자식 프로세스 환경변수', () => {
   it('허용 목록만 넘긴다(앱 쪽 비밀값·Electron·Node 옵션은 넘기지 않는다)', () => {
@@ -29,5 +30,37 @@ describe('자식 프로세스 환경변수', () => {
     const env = withWorkspaceEnv({ PATH: 'C:\\Windows' }, { OPENAI_API_KEY: 'sk-x', PATH: 'C:\\evil' });
     expect(env['OPENAI_API_KEY']).toBe('sk-x');
     expect(env['PATH']).toBe('C:\\Windows');
+  });
+  it('프록시·인증서 설정은 넘긴다(학교·회사 네트워크에서 claude·npm·git이 동작하게)', () => {
+    const env = baseEnv({ PATH: 'C:\\Windows', HTTPS_PROXY: 'http://proxy:8080', no_proxy: 'localhost', NODE_EXTRA_CA_CERTS: 'C:\\ca.pem', GITHUB_TOKEN: 'ghp_leak' });
+    expect(env).toMatchObject({ HTTPS_PROXY: 'http://proxy:8080', no_proxy: 'localhost', NODE_EXTRA_CA_CERTS: 'C:\\ca.pem' });
+    expect(env).not.toHaveProperty('GITHUB_TOKEN');
+  });
+
+  it('시스템 값과 Cadora가 정하는 값은 워크스페이스 환경변수로 바꿀 수 없다(대소문자 무시)', () => {
+    for (const n of ['PATH', 'Path', 'ComSpec', 'SystemRoot', EXE_CWD_GUARD, 'nodefaultcurrentdirectoryinexepath', 'CADORA_HOOK_TOKEN']) expect(isReservedEnvName(n), n).toBe(true);
+    for (const n of ['OPENAI_API_KEY', 'HTTPS_PROXY', 'DATABASE_URL']) expect(isReservedEnvName(n), n).toBe(false);
+    const env = withWorkspaceEnv({ Path: 'C:\\Windows' }, { PATH: 'C:\\evil', path: 'C:\\evil2', [EXE_CWD_GUARD]: '0' }, 'win32');
+    expect(env).toEqual({ Path: 'C:\\Windows' });
+  });
+
+  it('Windows에서는 대소문자만 다른 이름을 하나로 합친다(워크스페이스 값이 이긴다)', () => {
+    const env = withWorkspaceEnv({ https_proxy: 'http://old:1' }, { HTTPS_PROXY: 'http://new:2' }, 'win32');
+    expect(env).toEqual({ HTTPS_PROXY: 'http://new:2' });
+    const mac = withWorkspaceEnv({ https_proxy: 'http://old:1' }, { HTTPS_PROXY: 'http://new:2' }, 'darwin');
+    expect(mac).toEqual({ https_proxy: 'http://old:1', HTTPS_PROXY: 'http://new:2' });
+  });
+
+  it('Windows 앱 프로세스에 실행 파일 찾기 보호를 켜되, 사용자가 정한 값은 두고 외부 앱에는 넘기지 않는다', () => {
+    const env: NodeJS.ProcessEnv = { PATH: 'C:\\Windows' };
+    guardExeLookup(env, 'darwin');
+    expect(env).not.toHaveProperty(EXE_CWD_GUARD);
+    guardExeLookup(env, 'win32');
+    expect(env[EXE_CWD_GUARD]).toBe('1');
+    expect(launchEnv(env, true)).not.toHaveProperty(EXE_CWD_GUARD);
+    const mine: NodeJS.ProcessEnv = { nodefaultcurrentdirectoryinexepath: 'yes' };
+    guardExeLookup(mine, 'win32');
+    expect(mine).toEqual({ nodefaultcurrentdirectoryinexepath: 'yes' });
+    expect(launchEnv(mine, false)).toEqual({ nodefaultcurrentdirectoryinexepath: 'yes' });
   });
 });
