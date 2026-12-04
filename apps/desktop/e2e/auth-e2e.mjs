@@ -61,7 +61,8 @@ function launch({ clientId = true } = {}) {
   const env = { ...process.env, CADORA_USER_DATA_DIR: userData, CADORA_FAKE_GITHUB: FAKE };
   if (clientId) env.CADORA_GITHUB_CLIENT_ID = CLIENT_ID;
   else delete env.CADORA_GITHUB_CLIENT_ID;
-  delete env.CADORA_SERVER_URL;
+  // 빈 값이면 빌드에 넣은 팀 서버 주소(CADORA_BUILD_SERVER_URL)를 쓰지 않고 앱 안 임시 서버로 로그인한다(이 점검은 가짜 GitHub를 쓴다).
+  env.CADORA_SERVER_URL = '';
   delete env.ELECTRON_RUN_AS_NODE;
   if (!WIN) args.push('--ozone-platform=headless');
   const child = spawn(electronExe, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });

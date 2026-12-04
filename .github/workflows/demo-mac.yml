@@ -1,0 +1,114 @@
+# 데모 브랜치(demo/*)의 macOS 앱을 빌드하고 실제로 띄워 점검한다. 결과 zip은 이 실행의 아티팩트로 남긴다.
+# GitHub Release 업로드는 사람이 확인한 뒤 따로 한다(이 workflow는 저장소에 쓰지 않는다).
+# 서명: Apple Developer ID가 없어 ad-hoc 서명만 한다(electron-builder.yml mac.identity). 공증은 하지 않는다.
+name: Demo mac build
+
+on:
+  push:
+    branches: ['demo/**']
+    paths:
+      - 'apps/desktop/**'
+      - 'packages/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.nvmrc'
+      - '.github/workflows/demo-mac.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mac:
+    name: mac (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest # Apple Silicon
+            arch: arm64
+          - os: macos-15-intel # Intel
+            arch: x64
+    env:
+      # 설치판이 기본으로 접속할 팀 서버(공개 HTTPS 주소, 비밀값 아님). 끝에 /v1을 붙인다.
+      CADORA_BUILD_SERVER_URL: https://roommate-chan-21.apps.dauai.org/v1
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # node-pty 미리 빌드된 spawn-helper가 실행 권한 없이 풀리면 터미널이 posix_spawnp failed로 열리지 않는다.
+      - name: node-pty spawn-helper 실행 권한
+        run: chmod +x node_modules/node-pty/prebuilds/darwin-*/spawn-helper
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit test
+        run: npm test
+
+      - name: Package (zip, ${{ matrix.arch }})
+        run: npm run dist -w @cadora/desktop -- --mac --${{ matrix.arch }}
+
+      # 사용자가 받는 zip을 그대로 풀어서(ditto: 심볼릭 링크·실행 권한 유지) 점검한다.
+      - name: Unzip like a user
+        run: |
+          ls -la release
+          zip=$(ls release/*-mac-${{ matrix.arch }}.zip)
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/unz"
+          ditto -x -k "$zip" "$RUNNER_TEMP/unz"
+          ls "$RUNNER_TEMP/unz"
+
+      - name: Signature and architecture
+        run: |
+          app="$RUNNER_TEMP/unz/Cadora.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | grep -E 'Signature|Identifier|flags'
+          file "$app/Contents/MacOS/Cadora"
+          file "$app/Contents/MacOS/Cadora" | grep -q "${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }}"
+          find "$app" -name spawn-helper -exec ls -l {} \;
+
+      - name: Smoke (CDP)
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots"
+          node apps/desktop/e2e/packaged-smoke.mjs "$RUNNER_TEMP/unz/Cadora.app/Contents/MacOS/Cadora" "$RUNNER_TEMP/smoke" \
+            --server-host roommate-chan-21.apps.dauai.org --shot "$RUNNER_TEMP/shots/login-${{ matrix.arch }}.png"
+
+      - name: SHA-256
+        run: shasum -a 256 "$ZIP" | tee "release/SHA256-mac-${{ matrix.arch }}.txt"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cadora-mac-${{ matrix.arch }}
+          path: |
+            release/*-mac-${{ matrix.arch }}.zip
+            release/SHA256-mac-${{ matrix.arch }}.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke-shot-${{ matrix.arch }}
+          path: ${{ runner.temp }}/shots/
+          if-no-files-found: ignore
+          retention-days: 7
