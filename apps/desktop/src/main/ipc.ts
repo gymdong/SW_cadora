@@ -81,7 +81,9 @@ export function registerIpc(s: Services): void {
     return t;
   };
 
-  handle('runtime:info', z.tuple([]), async (): Promise<RuntimeInfo> => ({
+  handle('runtime:info', z.tuple([]), async (): Promise<RuntimeInfo> => {
+    await s.agents.whenReady(); // macOS: 로그인 셸 PATH를 읽고 claude를 찾을 때까지(창은 먼저 뜬다)
+    return {
     agentRuntime: 'pty',
     claudeAvailable: s.agents.claudeAvailable,
     hookRunner: s.agents.hookRunner,
@@ -92,7 +94,8 @@ export function registerIpc(s: Services): void {
     authServerError: s.backend.lastError,
     clientIdSource: s.backend.clientIdSource,
     apps: s.apps.detect(),
-  }));
+    };
+  });
 
   // 외부 앱 바로 열기. 화면은 앱 이름과 워크스페이스 ID만 보낸다(폴더·실행 파일은 main이 정한다).
   const App = z.enum(EXTERNAL_APPS);
@@ -132,7 +135,7 @@ export function registerIpc(s: Services): void {
     await s.terminals.closeWorkspace(id);
     await s.watcher.unwatch(id);
     const removed = s.workspaces.remove(id);
-    await s.browser.dispose(id, removed.partition);
+    await s.browser.dispose(id, removed.partition, s.profileRoot);
   });
   handle('workspace:activate', z.tuple([WsId]), ([id]) => s.workspaces.setState(id, 'active'));
   handle('workspace:setState', z.tuple([WsId, z.enum(['background', 'sleep'])]), ([id, state]) => {

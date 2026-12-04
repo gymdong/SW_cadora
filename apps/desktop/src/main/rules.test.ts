@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classify, isValidEnvName, maskValue, toRelative } from './rules';
+import { classify, isValidEnvName, maskValue, NESTED_EXCLUDED_RE, toRelative } from './rules';
 
 describe('toRelative', () => {
   it('Windows 경로를 워크스페이스 기준 상대경로로 바꾼다(대소문자 무시, 한글·공백)', () => {
@@ -34,6 +34,26 @@ describe('classify', () => {
     expect(classify('certs/dev.pem').excluded).toBe('sensitive');
     expect(classify('.ssh/id_ed25519').excluded).toBe('sensitive');
     expect(classify(null).excluded).toBe('outside');
+  });
+  it('모노레포·하위 저장소의 node_modules·.git·빌드 결과는 깊이와 상관없이 뺀다', () => {
+    for (const p of ['packages/web/node_modules/react/index.js', 'vendor/lib/.git/HEAD', 'apps/web/.next/cache/x', 'packages/ui/dist/index.js', 'packages/ui/coverage/lcov.info']) {
+      expect(classify(p).excluded, p).toBe('ignored');
+    }
+    // build·out·release는 맨 위만 뺀다(소스 폴더 이름으로도 쓰인다). .github·.gitignore는 감시한다.
+    expect(classify('build/app.js').excluded).toBe('ignored');
+    expect(classify('scripts/build/run.ts').excluded).toBeUndefined();
+    expect(classify('.github/workflows/ci.yml')).toMatchObject({ cat: 'infra' });
+    expect(classify('.gitignore').excluded).toBeUndefined();
+    expect(classify('src/distance.ts').excluded).toBeUndefined();
+  });
+  it('감시기(@parcel/watcher)에 넘기는 패턴은 Windows·macOS 구분자 모두에서 폴더와 그 안을 뺀다', () => {
+    for (const p of ['node_modules', 'packages\\web\\node_modules', 'packages\\web\\node_modules\\react\\index.js', 'packages/web/node_modules/x', 'sub\\.git\\HEAD', 'a/dist']) {
+      expect(NESTED_EXCLUDED_RE.test(p), p).toBe(true);
+    }
+    for (const p of ['src\\app.ts', '.github\\workflows\\ci.yml', 'src/distance.ts', 'my_node_modules/x', '.gitignore']) {
+      expect(NESTED_EXCLUDED_RE.test(p), p).toBe(false);
+    }
+    expect(NESTED_EXCLUDED_RE.flags).toBe(''); // @parcel/watcher는 플래그가 있는 정규식을 받지 않는다
   });
   it('.env.example은 민감 파일이 아니라 인프라 변경이다', () => {
     expect(classify('.env.example')).toMatchObject({ cat: 'infra' });

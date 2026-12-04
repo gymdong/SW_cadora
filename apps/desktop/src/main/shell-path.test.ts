@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fixPathFromLoginShell, loginShellPath, mergePath, parseShellPath, userShell } from './shell-path';
+import { fixPathFromLoginShell, loginShellPath, mergePath, parseShellPath, runShell, userShell } from './shell-path';
 
 const S = '__CADORA_PATH_START__';
 const E = '__CADORA_PATH_END__';
@@ -55,5 +55,23 @@ describe('macOS 로그인 셸 PATH', () => {
   it('로그인 셸은 $SHELL(절대경로)을 먼저 쓴다', () => {
     expect(userShell({ SHELL: '/bin/zsh' })).toBe('/bin/zsh');
     expect(userShell({ SHELL: 'zsh' })).not.toBe('zsh');
+  });
+});
+
+// 실제 셸로 확인한다(macOS·Linux). Windows에는 /bin/sh가 없어 건너뛴다.
+describe.skipIf(process.platform === 'win32')('셸 실행(runShell)', () => {
+  it('SIGTERM을 무시하는 셸도 시간이 지나면 끝내고 기다리지 않는다', async () => {
+    const t0 = Date.now();
+    const out = await runShell('/bin/sh', ['-c', "trap '' TERM; sleep 5"], { PATH: '/usr/bin:/bin' }, 300);
+    expect(out).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(3000);
+  });
+
+  it('백그라운드 작업이 출력 파이프를 붙잡고 있어도 끝 표시가 나오면 바로 돌려준다', async () => {
+    const t0 = Date.now();
+    const script = 'sleep 5 & /bin/echo __CADORA_PATH_START__; /bin/echo /opt/tool/bin:/usr/bin; /bin/echo __CADORA_PATH_END__';
+    const out = await runShell('/bin/sh', ['-c', script], { PATH: '/usr/bin:/bin' }, 4000);
+    expect(parseShellPath(out ?? '')).toBe('/opt/tool/bin:/usr/bin');
+    expect(Date.now() - t0).toBeLessThan(2000);
   });
 });

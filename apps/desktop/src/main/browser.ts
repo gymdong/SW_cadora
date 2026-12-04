@@ -8,13 +8,14 @@
 import { BrowserWindow, WebContentsView, session, shell, type Session, type WebContents } from 'electron';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import type { DownloadDone, Rect, TabInfo } from '../shared/bridge';
 import { launchEnv } from './apps';
 import { browserShortcut, nextZoom, type ZoomDir } from './browser-keys';
 import { DownloadPaths, sanitizeFileName } from './download-path';
 import { emit } from './events';
-import { isExternalHttpUrl } from './security';
+import { isExternalHttpUrl, normalizeUrlInput } from './security';
 import { newId, type StoredTab, type WorkspaceManager } from './workspaces';
 
 interface Tab {
@@ -31,6 +32,8 @@ interface WsBrowser {
 
 /** 웹 페이지에 허용하는 권한. 나머지(카메라·마이크·위치·알림·MIDI 등)는 거부한다. */
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
+/** 워크스페이스마다 동시에 열 수 있는 팝업 창(로그인 창 등). 넘으면 더 열지 않는다(창이 끝없이 뜨는 페이지 대비). */
+export const MAX_POPUPS_PER_WORKSPACE = 5;
 
 
 export class BrowserManager {
@@ -40,6 +43,8 @@ export class BrowserManager {
   private readonly downloadPaths = new DownloadPaths();
   private shown: { wsId: string; bounds: Rect } | null = null;
   private persistTimer: NodeJS.Timeout | null = null;
+  /** 워크스페이스별로 열려 있는 팝업 창(팝업이 또 연 창 포함). */
+  private readonly popups = new Map<string, Set<BrowserWindow>>();
 
   constructor(
     private readonly win: BrowserWindow,
@@ -98,20 +103,79 @@ export class BrowserManager {
   }
 
   private publish(wsId: string): void {
-    const s = this.state(wsId);
-    emit('browser:tabs', { wsId, tabs: s.tabs.map((t) => this.info(t)), activeTabId: s.activeTabId });
+    const s = this.ws.get(wsId);
+    if (!s) return; // 지운 워크스페이스의 웹 뷰가 늦게 보낸 이벤트
+    const tabs = s.tabs.map((t) => {
+      const i = this.info(t);
+      // 마지막으로 본 주소·제목을 기억해 둔다(앱을 닫을 때 웹 뷰가 먼저 사라져도 탭 주소를 잃지 않게).
+      t.url = i.url;
+      t.title = i.title;
+      return i;
+    });
+    emit('browser:tabs', { wsId, tabs, activeTabId: s.activeTabId });
     if (this.persistTimer) clearTimeout(this.persistTimer);
     this.persistTimer = setTimeout(() => this.persistAll(), 500);
   }
 
+  /** 모든 워크스페이스의 탭을 파일에 한 번에 저장한다. 쓰지 못해도(권한·디스크) 앱은 계속 쓴다. */
   private persistAll(): void {
-    for (const [wsId, s] of this.ws) {
-      const tabs: StoredTab[] = s.tabs.map((t) => {
-        const i = this.info(t);
-        return { id: t.id, url: i.url, title: i.title };
-      });
-      this.workspaces.setTabs(wsId, tabs, s.activeTabId);
+    this.persistTimer = null;
+    try {
+      const entries = [...this.ws].map(([id, s]) => ({
+        id,
+        tabs: s.tabs.map((t): StoredTab => {
+          const i = this.info(t);
+          return { id: t.id, url: i.url, title: i.title };
+        }),
+        activeTabId: s.activeTabId,
+      }));
+      this.workspaces.setTabs(entries);
+    } catch {
+      /* 다음 탭 변화 때 다시 저장한다 */
     }
+  }
+
+  /** 팝업 창 옵션: 앱 창에 딸린 창으로 열어(앱을 닫으면 같이 닫힘) 같은 워크스페이스 세션을 쓴다. 너무 많으면 막는다. */
+  private popupHandler(wsId: string, partition: string): (d: { url: string }) => Electron.WindowOpenHandlerResponse {
+    return ({ url }) => {
+      if (!(isExternalHttpUrl(url) || url === 'about:blank')) return { action: 'deny' };
+      if ((this.popups.get(wsId)?.size ?? 0) >= MAX_POPUPS_PER_WORKSPACE || this.win.isDestroyed()) return { action: 'deny' };
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          parent: this.win,
+          width: 520,
+          height: 720,
+          autoHideMenuBar: true,
+          webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false },
+        },
+      };
+    };
+  }
+
+  /** 로그인 팝업에도 같은 제한을 건다: 웹 주소로만 이동하고, 팝업이 또 여는 창도 같은 규칙을 따른다. */
+  private guardPopup(wsId: string, partition: string, child: BrowserWindow): void {
+    let set = this.popups.get(wsId);
+    if (!set) this.popups.set(wsId, (set = new Set()));
+    set.add(child);
+    child.once('closed', () => {
+      set.delete(child);
+      if (!set.size && this.popups.get(wsId) === set) this.popups.delete(wsId);
+    });
+    const cwc = child.webContents;
+    cwc.on('will-navigate', (event) => {
+      if (!isExternalHttpUrl(event.url)) event.preventDefault();
+    });
+    cwc.on('will-attach-webview', (event) => event.preventDefault());
+    cwc.setWindowOpenHandler(this.popupHandler(wsId, partition));
+    cwc.on('did-create-window', (c) => this.guardPopup(wsId, partition, c));
+  }
+
+  private closePopups(wsId?: string): void {
+    const sets = wsId ? [this.popups.get(wsId)] : [...this.popups.values()];
+    for (const set of sets) for (const w of [...(set ?? [])]) if (!w.isDestroyed()) w.destroy();
+    if (wsId) this.popups.delete(wsId);
+    else this.popups.clear();
   }
 
   private createView(wsId: string, tab: Tab): WebContentsView {
@@ -130,39 +194,13 @@ export class BrowserManager {
       },
     });
     const wc = view.webContents;
-    wc.setWindowOpenHandler(({ url }) => {
-      // 로그인 팝업은 opener 관계가 필요해서, 같은 세션의 팝업 창으로 연다(웹 프로토콜만).
-      if (isExternalHttpUrl(url) || url === 'about:blank') {
-        return {
-          action: 'allow',
-          overrideBrowserWindowOptions: {
-            width: 520,
-            height: 720,
-            autoHideMenuBar: true,
-            webPreferences: { partition: w.partition, sandbox: true, contextIsolation: true, nodeIntegration: false },
-          },
-        };
-      }
-      return { action: 'deny' };
-    });
+    // 로그인 팝업은 opener 관계가 필요해서, 같은 세션의 팝업 창으로 연다(웹 프로토콜만).
+    wc.setWindowOpenHandler(this.popupHandler(wsId, w.partition));
     wc.on('will-navigate', (event) => {
       if (!isExternalHttpUrl(event.url)) event.preventDefault();
     });
     wc.on('will-attach-webview', (event) => event.preventDefault());
-    // 로그인 팝업에도 같은 제한을 건다: 웹 주소로만 이동하고, 팝업이 또 여는 창도 같은 규칙을 따른다.
-    const guardPopup = (child: BrowserWindow) => {
-      const cwc = child.webContents;
-      cwc.on('will-navigate', (event) => {
-        if (!isExternalHttpUrl(event.url)) event.preventDefault();
-      });
-      cwc.setWindowOpenHandler(({ url }) =>
-        isExternalHttpUrl(url) || url === 'about:blank'
-          ? { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 720, autoHideMenuBar: true, webPreferences: { partition: w.partition, sandbox: true, contextIsolation: true, nodeIntegration: false } } }
-          : { action: 'deny' },
-      );
-      cwc.on('did-create-window', guardPopup);
-    };
-    wc.on('did-create-window', guardPopup);
+    wc.on('did-create-window', (child) => this.guardPopup(wsId, w.partition, child));
     // 웹페이지 안에 키보드 초점이 있어도 Cadora 단축키(F11 웹페이지만 보기, Ctrl +/−/0 확대, F5 새로고침)가 듣게 한다.
     // Cadora가 쓰는 키만 가로채고 나머지(Esc 등)는 웹페이지로 보낸다.
     wc.on('before-input-event', (event, input) => {
@@ -207,7 +245,7 @@ export class BrowserManager {
   }
 
   openTab(wsId: string, rawUrl: string): TabInfo {
-    const url = /^[a-z][a-z0-9+.-]*:/i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    const url = normalizeUrlInput(rawUrl);
     if (!isExternalHttpUrl(url)) throw new Error('http·https 주소만 열 수 있어요.');
     const s = this.state(wsId);
     if (s.tabs.length >= 30) throw new Error('탭은 워크스페이스마다 30개까지 열 수 있어요.');
@@ -247,7 +285,7 @@ export class BrowserManager {
     else if (action === 'forward') wc.navigationHistory.goForward();
     else if (action === 'reload') wc.reload();
     else {
-      const url = /^[a-z][a-z0-9+.-]*:/i.test(action.url) ? action.url : `https://${action.url}`;
+      const url = normalizeUrlInput(action.url);
       if (!isExternalHttpUrl(url)) throw new Error('http·https 주소만 열 수 있어요.');
       void wc.loadURL(url).catch(() => undefined);
     }
@@ -359,17 +397,33 @@ export class BrowserManager {
     child.unref();
   }
 
-  /** 워크스페이스 삭제: 웹 뷰를 닫고 이 세션의 저장소를 지운다. */
-  async dispose(wsId: string, partition: string): Promise<void> {
+  /**
+   * 워크스페이스 삭제: 웹 뷰·팝업을 닫고 이 세션의 저장소·캐시를 지운 뒤, 디스크의 세션 폴더와 Edge 프로필 폴더도 지운다.
+   * 폴더는 잠겨 있으면(Edge가 아직 켜져 있는 등) 남을 수 있다. 워크스페이스 ID는 다시 쓰지 않으므로 남아도 섞이지 않는다.
+   */
+  async dispose(wsId: string, partition: string, profileRoot?: string): Promise<void> {
     const s = this.ws.get(wsId);
     if (s) for (const t of s.tabs) this.destroyView(t);
     this.ws.delete(wsId);
     this.downloads.delete(wsId);
-    await session.fromPartition(partition).clearStorageData();
+    this.closePopups(wsId);
+    if (this.shown?.wsId === wsId) this.shown = null;
+    const ses = session.fromPartition(partition);
+    await ses.clearStorageData().catch(() => undefined);
+    await ses.clearCache().catch(() => undefined);
+    // 지우는 폴더는 모양을 확인한다: <데이터 폴더>/Partitions/<워크스페이스 ID>, <프로필 폴더>/<워크스페이스 ID>.
+    // (저장 파일이 손상돼 파티션 이름이 이상해도 다른 폴더를 지우지 않게)
+    const dirs: string[] = [];
+    const sessionDir = ses.storagePath;
+    if (sessionDir && basename(dirname(sessionDir)).toLowerCase() === 'partitions' && basename(sessionDir).toLowerCase() === wsId.toLowerCase()) dirs.push(sessionDir);
+    if (profileRoot && /^ws_[a-z0-9]+$/i.test(wsId)) dirs.push(join(profileRoot, wsId));
+    for (const dir of dirs) await rm(dir, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
   }
 
+  /** 앱을 닫을 때: 저장을 마치고 팝업 창을 닫는다(앱 창이 닫혀도 팝업 때문에 앱이 남지 않게). */
   flush(): void {
     if (this.persistTimer) clearTimeout(this.persistTimer);
     this.persistAll();
+    this.closePopups();
   }
 }

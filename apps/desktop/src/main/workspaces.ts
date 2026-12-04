@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import type { CreateWorkspaceInput, LocalWorkspaceView, WorkspaceState, WorkspaceType } from '../shared/bridge';
+import { isReservedEnvName } from './env';
 import { emit } from './events';
 import { isValidEnvName, maskValue } from './rules';
 import { decryptSecret, encryptSecret } from './secrets';
@@ -166,17 +167,24 @@ export class WorkspaceManager {
     this.save();
   }
 
-  setTabs(id: string, tabs: StoredTab[], activeTabId: string | null): void {
-    if (!this.has(id)) return;
-    const w = this.get(id);
-    w.tabs = tabs.slice(0, 30);
-    w.activeTabId = activeTabId;
-    writeJsonAtomic(this.file, this.data); // 탭 변화는 화면에 따로 알린다(browser:tabs)
+  /** 여러 워크스페이스의 탭을 한 번에 저장한다(파일은 한 번만 쓴다). 지워진 워크스페이스는 건너뛴다. */
+  setTabs(entries: Array<{ id: string; tabs: StoredTab[]; activeTabId: string | null }>): void {
+    let changed = false;
+    for (const e of entries) {
+      if (!this.has(e.id)) continue;
+      const w = this.get(e.id);
+      w.tabs = e.tabs.slice(0, 30);
+      w.activeTabId = e.activeTabId;
+      changed = true;
+    }
+    if (changed) writeJsonAtomic(this.file, this.data); // 탭 변화는 화면에 따로 알린다(browser:tabs)
   }
 
   async setEnv(id: string, name: string, value: string): Promise<LocalWorkspaceView> {
     const w = this.get(id);
     if (!isValidEnvName(name)) throw new Error('환경변수 이름은 영문·숫자·밑줄만 쓸 수 있어요.');
+    // PATH 같은 시스템 값과 Cadora가 넣는 값은 실행할 때 쓰이지 않으므로(env.ts) 저장하지 않고 알려 준다.
+    if (isReservedEnvName(name)) throw new Error(`${name}은(는) 시스템이나 Cadora가 정하는 환경변수라 워크스페이스에서 바꿀 수 없어요.`);
     if (typeof value !== 'string' || value.length > 8192) throw new Error('값이 너무 길어요.');
     const enc = await encryptSecret(value);
     w.env = w.env.filter((e) => e.name !== name).concat({ name, enc, masked: maskValue(name, value) });

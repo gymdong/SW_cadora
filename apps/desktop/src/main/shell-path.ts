@@ -6,7 +6,8 @@
  * 보안
  * - PATH 말고는 읽지도 합치지도 않는다. 셸 설정 파일(.zshrc 등)이 export하는 API 키가 앱 환경으로 들어오지 않는다.
  * - 절대경로 항목만 쓴다. '.'이나 상대경로는 버린다(워크스페이스 폴더의 실행 파일이 claude·node 대신 실행되지 않게).
- * - 셸에는 입력을 보내지 않고(stdin을 바로 닫음) 정해진 시간이 지나면 끝낸다. 실패하면 원래 PATH를 그대로 쓴다.
+ * - 셸에는 입력을 보내지 않고(stdin을 바로 닫음) 정해진 시간이 지나면 SIGKILL로 끝낸다(대화형 셸은 SIGTERM을 무시한다).
+ *   실패하면 원래 PATH를 그대로 쓴다. 앱 창은 이 결과를 기다리지 않고 뜬다(index.ts).
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -57,13 +58,33 @@ export function mergePath(shellPath: string, current: string | undefined): strin
 
 type Run = (file: string, args: string[], env: Record<string, string>, timeoutMs: number) => Promise<string | null>;
 
-const runShell: Run = (file, args, env, timeoutMs) =>
+/** 셸을 띄워 출력을 받는다. 끝 표시가 나오면 바로 돌려주고, 시간이 지나면 SIGKILL로 끄고 null을 돌려준다. */
+export const runShell: Run = (file, args, env, timeoutMs) =>
   new Promise((resolve) => {
-    const child = execFile(file, args, { env, timeout: timeoutMs, maxBuffer: 1024 * 1024, encoding: 'utf8' }, (_err, stdout) => {
+    let settled = false;
+    let seen = '';
+    const finish = (v: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(guard);
+      resolve(v);
+    };
+    const child = execFile(file, args, { env, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8' }, (_err, stdout) => {
       // 셸 설정 파일의 명령 하나가 실패해서 종료 코드가 0이 아니어도 PATH는 출력됐을 수 있다. 끝 표시가 있으면 쓴다.
       const out = String(stdout ?? '');
-      resolve(out.includes(END) ? out : null);
+      finish(out.includes(END) ? out : null);
     });
+    // 셸이 띄운 백그라운드 프로그램이 출력 파이프를 붙잡고 있으면 셸이 끝나도 위 콜백이 오지 않는다.
+    // 끝 표시가 보이면 바로 쓰고, 그래도 시간이 지나면 더 기다리지 않는다.
+    child.stdout?.on('data', (d: string | Buffer) => {
+      seen += String(d);
+      if (seen.includes(END)) finish(seen);
+    });
+    // finish는 비동기로만 불리므로(execFile 콜백·data 이벤트) 그때는 guard가 정해져 있다.
+    const guard = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(null);
+    }, timeoutMs + 1000);
     child.stdin?.end();
   });
 

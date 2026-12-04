@@ -16,10 +16,17 @@ export const CATEGORY: Record<FileCategory, { label: string; shared: boolean }> 
   code: { label: '코드', shared: false },
 };
 
-/** 감시에서 빼는 폴더(@parcel/watcher의 ignore에도 그대로 넘긴다). */
+/** 감시에서 빼는 폴더(워크스페이스 맨 위). @parcel/watcher의 ignore에도 그대로 넘긴다. */
 export const EXCLUDED_DIRS = ['node_modules', '.git', 'dist', 'build', 'out', 'release', 'coverage', '.next'];
+/**
+ * 어느 깊이에 있어도 빼는 폴더: 모노레포의 packages/x/node_modules, 하위 저장소의 .git, 패키지별 빌드 결과(dist 등).
+ * build·out·release는 소스 폴더 이름으로도 쓰여서 맨 위만 뺀다.
+ */
+export const NESTED_EXCLUDED_DIRS = ['node_modules', '.git', '.next', 'dist', 'coverage'];
+/** @parcel/watcher에 넘기는 형태(Windows 구분자 \\ 포함). 폴더 자체와 그 안을 모두 뺀다(처음 훑을 때도 들어가지 않는다). */
+export const NESTED_EXCLUDED_RE = new RegExp(`(?:^|[\\\\/])(?:${NESTED_EXCLUDED_DIRS.map((d) => d.replace(/\./g, '\\.')).join('|')})(?:[\\\\/]|$)`);
 
-const IGNORED = [/(^|\/)node_modules\//, /^\.git\//, /^(dist|build|out|release|coverage|\.next)\//];
+const IGNORED = [new RegExp(`(^|\\/)(${NESTED_EXCLUDED_DIRS.map((d) => d.replace(/\./g, '\\.')).join('|')})\\/`), /^(build|out|release)\//];
 const SENSITIVE = [
   /(^|\/)\.env$/,
   /(^|\/)\.env\.(?!example$)[^/]+$/,

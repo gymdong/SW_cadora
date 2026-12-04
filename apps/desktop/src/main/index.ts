@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, net, session, shell } from 'electron';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { AgentManager } from './agents';
@@ -8,6 +8,7 @@ import { AuthBackend } from './auth-backend';
 import { authStore } from './auth-store';
 import { BrowserManager } from './browser';
 import { browserShortcut } from './browser-keys';
+import { guardExeLookup } from './env';
 import { emit, setEventTarget } from './events';
 import { HookReceiver } from './hooks';
 import { registerIpc } from './ipc';
@@ -16,6 +17,10 @@ import { fixPathFromLoginShell } from './shell-path';
 import { TerminalManager } from './terminals';
 import { ProjectWatcher } from './watcher';
 import { WorkspaceManager } from './workspaces';
+
+// Windows: 앱이 띄우는 프로그램(where.exe·taskkill 등)을 현재 폴더에서 먼저 찾지 않게 한다(실행 파일 바꿔치기 방지).
+// 무엇이든 띄우기 전에 정한다. 에이전트 환경에는 agents.ts가 따로 넣는다.
+guardExeLookup();
 
 // 모든 renderer(앱 화면, 워크스페이스 브라우저 뷰 포함)를 샌드박스로 띄운다. app ready 전에 불러야 한다.
 app.enableSandbox();
@@ -100,7 +105,7 @@ let quitting = false;
 
 void app.whenReady().then(async () => {
   // macOS: Finder로 켠 앱은 최소 PATH만 받아 claude·node를 못 찾는다. 로그인 셸의 PATH만 읽어 보충한다(shell-path.ts).
-  // 창을 띄우는 동안 같이 진행하고, 에이전트(claude)를 찾기 전에 기다린다.
+  // 창은 기다리지 않고 띄운다. 에이전트(claude) 찾기만 PATH를 읽은 뒤에 하고, 런타임 정보·에이전트 실행은 그것을 기다린다.
   const pathReady = fixPathFromLoginShell().catch(() => false);
   // 앱 화면(기본 세션)은 카메라·위치·알림 같은 권한이 필요 없다. 터미널 복사용 클립보드 쓰기만 허용한다.
   const APP_PERMISSIONS = new Set(['clipboard-sanitized-write']);
@@ -139,8 +144,7 @@ void app.whenReady().then(async () => {
     if (!workspaces.has(e.wsId)) return;
     watcher.fromHook(e.wsId, workspaces.get(e.wsId).localPath, e.runId, e.signal);
   });
-  await pathReady;
-  await agents.detect();
+  void pathReady.then(() => agents.detect());
   for (const w of workspaces.all()) void watcher.watch(w.id, w.localPath, w.downloadDir).catch(() => undefined);
 
   // Cadora 계정: 팀 서버(없으면 앱 안 임시 서버)의 GitHub Device Flow. refresh token은 safeStorage로 암호화해 둔다.
@@ -159,6 +163,8 @@ void app.whenReady().then(async () => {
     saveRefreshToken: (token) => store.save(token),
     openExternal: (url) => shell.openExternal(url),
     onStatus: (status, message) => emit('team:authChanged', message ? { status, message } : { status }),
+    // Chromium 네트워크: 시스템 프록시·Windows 인증서 저장소를 따른다(Node fetch는 둘 다 모른다).
+    fetch: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
   });
   void auth.init();
 
@@ -186,7 +192,11 @@ void app.whenReady().then(async () => {
     await hooks.stop();
   };
 
-  win.on('closed', () => setEventTarget(null));
+  win.on('closed', () => {
+    setEventTarget(null);
+    // 웹페이지가 연 팝업 창이 남아 있으면 앱이 꺼지지 않는다(window-all-closed가 오지 않음). 같이 닫는다.
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.destroy();
+  });
 });
 
 // 끄기 전에 터미널·에이전트 프로세스 트리를 정리하고 감시·hook 수신을 멈춘다.

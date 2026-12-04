@@ -15,6 +15,9 @@
   const R = window.CadoraReal && window.CadoraReal.available ? window.CadoraReal : null;
   let realSel = null;   // 보고 있는 실제 워크스페이스 id (null이면 시뮬레이션 워크스페이스)
   let webFocus = false; // "웹페이지만 보기": 실제 워크스페이스의 브라우저가 창 전체를 쓴다(F11 · Esc로 돌아가기)
+  // 한글 등 IME 조합 중에는 다시 그리지 않는다(입력 칸이 새로 만들어지면 조합 중인 글자가 사라지거나 두 번 들어간다).
+  let composing = false, renderDeferred = false;
+  const isTextField = el => !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|search|url|email|password|tel)$/i.test(el.type)));
   const REAL_COLORS = ['#0d9488', '#7c3aed', '#2563eb', '#db2777', '#ea580c', '#0891b2', '#65a30d', '#9333ea'];
   const PERSONAS = ['minsu', 'jiyun', 'hyunwoo'];   // 참여할 수 있는 자리
   const VIEWERS = PERSONAS;
@@ -973,8 +976,10 @@
         <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn primary" data-act="real-create-submit" ${m.busy ? 'disabled' : ''}>만들기</button></div>`;
     }
     if (m.type === 'real-tab') {
-      return `<h2>새 탭</h2><div class="sub">이 워크스페이스 전용 세션으로 열어요.</div>
-        <div class="field-row"><input id="r-url" data-norestore data-enter="real-tab-open" placeholder="주소 (예: github.com)" autocomplete="off" spellcheck="false"></div>
+      // 배경 갱신(터미널·탭 목록 등)으로 다시 그려도 입력하던 주소를 지우지 않는다.
+      const typedUrl = (document.getElementById('r-url') || {}).value || '';
+      return `<h2>새 탭</h2><div class="sub">이 워크스페이스 전용 세션으로 열어요. 이 PC의 개발 서버는 localhost:3000처럼 쓰면 돼요.</div>
+        <div class="field-row"><input id="r-url" data-norestore data-enter="real-tab-open" placeholder="주소 (예: github.com)" value="${esc(typedUrl)}" autocomplete="off" spellcheck="false"></div>
         <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn primary" data-act="real-tab-open">열기</button></div>`;
     }
     if (m.type === 'real-agent') {
@@ -1900,7 +1905,12 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
   const app = document.getElementById('app');
   function render() {
     const active = document.activeElement;
+    // 조합이 끝나면(compositionend) 그때 한 번 그린다. 입력 칸 밖으로 초점이 나가면 조합도 끝난 것으로 본다.
+    if (composing && isTextField(active)) { renderDeferred = true; return; }
+    renderDeferred = false;
     const focusId = active && active.id;
+    // 다시 그린 뒤 입력 칸의 커서·선택 위치를 되돌린다(배경 갱신 때 커서가 끝으로 튀지 않게).
+    const sel = focusId && isTextField(active) ? { value: active.value, start: active.selectionStart, end: active.selectionEnd, dir: active.selectionDirection } : null;
     const kept = {};
     app.querySelectorAll('input[id]:not([data-norestore])').forEach(el => { if (el.type !== 'checkbox' && el.value) kept[el.id] = el.value; });
     const calEl = document.getElementById('calscroll');
@@ -1926,7 +1936,13 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
     ['msgs', 'termbody', 'htermbody'].forEach(id => { const el = document.getElementById(id); if (el) el.scrollTop = el.scrollHeight; });
     const cs = document.getElementById('calscroll');
     if (cs && calTop != null) cs.scrollTop = calTop;
-    if (focusId) { const el = document.getElementById(focusId); if (el) el.focus({ preventScroll: true }); }
+    if (focusId) {
+      const el = document.getElementById(focusId);
+      if (el) {
+        el.focus({ preventScroll: true });
+        if (sel && isTextField(el) && el.value === sel.value && sel.start != null) { try { el.setSelectionRange(sel.start, sel.end, sel.dir || 'none'); } catch (_) { /* 선택을 지원하지 않는 입력 칸 */ } }
+      }
+    }
     if (!realMode) syncPresence();
     document.body.classList.toggle('web-focus', realMode && focusOn());
     if (R) R.layout(ui.view === 'home' && !ui.modal ? realSel : null);
@@ -2097,6 +2113,15 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
     }
     if (changed) render();
   });
+
+  document.addEventListener('compositionstart', () => { composing = true; }, true);
+  const endComposition = () => {
+    if (!composing) return;
+    composing = false;
+    if (renderDeferred) setTimeout(() => { if (!composing && renderDeferred) render(); }, 0);
+  };
+  document.addEventListener('compositionend', endComposition, true);
+  document.addEventListener('focusout', endComposition, true);
 
   document.addEventListener('input', e => {
     const k = e.target.dataset && e.target.dataset.input;

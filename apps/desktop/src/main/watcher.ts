@@ -11,7 +11,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FileChange } from '../shared/bridge';
 import { emit } from './events';
-import { EXCLUDED_DIRS, classify, toRelative } from './rules';
+import { EXCLUDED_DIRS, NESTED_EXCLUDED_RE, classify, toRelative } from './rules';
 
 const HOOK_WINDOW_MS = 1000;
 const WATCH_DELAY_MS = 700;
@@ -106,7 +106,7 @@ export class ProjectWatcher {
             );
           }
         },
-        { ignore: dl ? [...EXCLUDED_DIRS, dl] : EXCLUDED_DIRS },
+        { ignore: [...EXCLUDED_DIRS, NESTED_EXCLUDED_RE, ...(dl ? [dl] : [])] },
       );
     } finally {
       w.starting = false;

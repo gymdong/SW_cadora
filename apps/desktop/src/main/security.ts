@@ -15,6 +15,19 @@ export function isExternalHttpUrl(rawUrl: string): boolean {
   }
 }
 
+/** 이 PC의 개발 서버 주소(localhost:3000, 127.0.0.1:8080 등): 주소창에 scheme 없이 쓰면 http로 연다. */
+const LOOPBACK_INPUT = /^(localhost|[a-z0-9-]+\.localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d{1,5})?(?:[/?#]|$)/i;
+
+/**
+ * 주소창·새 탭 입력을 주소로 바꾼다. "://"가 있으면 그대로 두고, 없으면 이 PC 주소는 http, 나머지는 https를 붙인다.
+ * (예전에는 "localhost:3000"의 "localhost:"를 scheme으로 보아 열지 못했다.) 결과가 http·https인지는 isExternalHttpUrl로 따로 검사한다.
+ */
+export function normalizeUrlInput(raw: string): string {
+  const s = raw.trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return s;
+  return `${LOOPBACK_INPUT.test(s) ? 'http' : 'https'}://${s}`;
+}
+
 /**
  * IPC를 보낸 화면이 Cadora 앱 화면인지(보안: 웹 페이지가 window.cadora 기능을 부르지 못하게).
  * 개발 중에는 Vite 개발 서버 출처, 배포 빌드에서는 앱에 들어 있는 renderer/index.html 파일만 허용한다.
