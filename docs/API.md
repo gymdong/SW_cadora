@@ -415,7 +415,7 @@ Claude Code ──(hook 명령 실행, stdin JSON)──▶ hook-relay.cjs ─�
 ```
 
 1. 에이전트를 실행할 때 데스크톱이 워크트리의 `.claude/settings.local.json`에 Cadora hook을 넣는다. 이 파일은 `.git/info/exclude`에 추가해 커밋되지 않게 한다.
-2. 에이전트 프로세스 환경변수로 `CADORA_HOOK_URL`, `CADORA_HOOK_TOKEN`(실행마다 새로 발급), `CADORA_RUN_ID`를 넣는다. hook 프로세스가 이 값을 물려받는지 스파이크 S3에서 확인한다.
+2. 에이전트 프로세스 환경변수로 `CADORA_HOOK_URL`, `CADORA_HOOK_TOKEN`(실행마다 새로 발급), `CADORA_RUN_ID`를 넣는다. hook 프로세스가 이 값을 물려받는지 스파이크 S3에서 확인한다. Windows에서는 `NoDefaultCurrentDirectoryInExePath=1`도 넣어 작업 폴더의 실행 파일이 PATH보다 먼저 실행되지 않게 한다. 워크스페이스 환경변수로 이 값들과 시스템 값(PATH 등)은 바꿀 수 없고, 프록시·인증서 변수는 사용자 환경에서 넘긴다.
 3. `hook-relay.cjs`는 stdin을 그대로 POST하고 **항상 0으로 종료**한다. Cadora가 꺼져 있어도 에이전트를 막지 않는다.
 
 ```json
