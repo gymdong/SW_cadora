@@ -7,6 +7,9 @@ directories:
   output: ../../release
 files:
   - out/**
+extraResources:
+  - from: resources/hook-relay.cjs
+    to: hook-relay.cjs
 asar: true
 # 게시(publish) 설정을 끈다. 업데이트 정보 파일(latest.yml)도 만들지 않는다.
 # 이 줄이 없으면 CD의 GH_TOKEN을 보고 GitHub 게시로 자동 판단하는데, 모노레포라 apps/desktop에서
