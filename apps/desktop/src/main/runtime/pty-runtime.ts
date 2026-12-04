@@ -4,6 +4,7 @@ import { realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import * as pty from 'node-pty';
+import { terminalData, terminalSize } from './terminal-input';
 
 const execFileAsync = promisify(execFile);
 const BASE_ENV = new Set(['systemroot', 'windir', 'comspec', 'path', 'pathext', 'temp', 'tmp', 'userprofile', 'username', 'homedrive', 'homepath', 'appdata', 'localappdata', 'programdata', 'programfiles', 'programfiles(x86)', 'psmodulepath', 'systemdrive', 'number_of_processors', 'processor_architecture', 'os', 'home', 'user', 'shell', 'lang', 'tmpdir']);
@@ -33,7 +34,7 @@ export class PtyRuntime {
 
   async openTerminal(wsId: string, shell?: 'powershell' | 'cmd'): Promise<{ handle: string }> {
     const ws = this.workspace(wsId);
-    if (shell && shell !== 'powershell' && shell !== 'cmd') throw new Error('Invalid shell');
+    if (shell !== undefined && shell !== 'powershell' && shell !== 'cmd') throw new Error('Invalid shell');
     if (process.platform !== 'win32' && shell) throw new Error('Shell unavailable');
     const file = process.platform === 'win32' ? (shell === 'cmd' ? 'cmd.exe' : 'powershell.exe') : '/bin/sh';
     return this.start(wsId, ws.root, file, shell === 'cmd' || process.platform !== 'win32' ? [] : ['-NoLogo', '-NoProfile'], {});
@@ -68,9 +69,11 @@ export class PtyRuntime {
     if (!entry || entry.workspaceId !== wsId || entry.stopping) throw new Error('Process not found');
     return entry;
   }
-  write(wsId: string, handle: string, data: string): void { this.entry(wsId, handle).process.write(data); }
+  write(wsId: string, handle: string, data: string): void {
+    this.entry(wsId, handle).process.write(terminalData(data));
+  }
   resize(wsId: string, handle: string, cols: number, rows: number): void {
-    if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1 || cols > 1000 || rows > 1000) throw new Error('Invalid terminal size');
+    terminalSize(cols, rows);
     this.entry(wsId, handle).process.resize(cols, rows);
   }
   onData(wsId: string, handle: string, listener: (data: string) => void): Disposable { return this.entry(wsId, handle).process.onData(listener); }
