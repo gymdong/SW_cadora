@@ -12,4 +12,5 @@ RUN groupadd --system cadora && useradd --system --gid cadora cadora
 COPY --from=build --chown=cadora:cadora /app/build/libs/*.jar app.jar
 USER cadora
 EXPOSE 4000
-ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+# 메모리가 바닥나면 반쯤 살아 있는 상태로 두지 않고 종료한다(compose restart 정책이 다시 띄운다).
+ENTRYPOINT ["java", "-XX:+ExitOnOutOfMemoryError", "-XX:MaxRAMPercentage=70", "-jar", "/app/app.jar"]

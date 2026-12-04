@@ -109,4 +109,41 @@ class TeamIntegrationTest {
         assertThat(api.historyRequest(authA,ws,"000000000000000001")).isEmpty();
     }
     private String removeAfter(CountDownLatch gate,String auth,String target) throws InterruptedException {gate.await();try{api.removeMember(auth,ws,target);return "ok";}catch(TeamController.Failure e){return e.code;}}
+    private static String code(Throwable e) {return ((TeamController.Failure)e).code;}
+    @Test void outsidersSeeNotFoundAndInvitesEndWithTheirLeader() {
+        // 팀원이 아니면 있는 팀도 없는 팀과 같이 404(§7.1 숨기는 자원)
+        assertThatThrownBy(()->api.get(authB,ws)).satisfies(e->assertThat(code(e)).isEqualTo("not_found"));
+        assertThatThrownBy(()->api.patch(authB,ws,node("{\"name\":\"x\"}"))).satisfies(e->assertThat(code(e)).isEqualTo("not_found"));
+        assertThatThrownBy(()->api.sync(authB,ws,node("{\"appliedVersion\":0,\"onboarding\":null}"))).satisfies(e->assertThat(code(e)).isEqualTo("not_found"));
+        // 이름 공백 제거는 입력 길이에 비례해 끝난다
+        long start=System.nanoTime();
+        assertThatThrownBy(()->api.patch(authA,ws,node("{\"name\":\"a"+" ".repeat(500_000)+"b\"}"))).satisfies(e->assertThat(code(e)).isEqualTo("invalid_request"));
+        assertThat((System.nanoTime()-start)/1_000_000).isLessThan(2_000);
+        // 링크는 http(s)만
+        assertThatThrownBy(()->api.patch(authA,ws,node("{\"discordUrl\":\"javascript:alert(1)\"}"))).satisfies(e->assertThat(code(e)).isEqualTo("invalid_request"));
+        assertThat(api.patch(authA,ws,node("{\"discordUrl\":\"https://discord.gg/abc\"}")).discordUrl()).isEqualTo("https://discord.gg/abc");
+        // 초대 유효 기간은 720시간까지
+        assertThatThrownBy(()->api.invite(authA,ws,node("{\"role\":\"MEMBER\",\"expiresInHours\":721}"))).satisfies(e->assertThat(code(e)).isEqualTo("invalid_request"));
+        var keptByA=(TeamController.Invitation)api.invite(authA,ws,node("{\"role\":\"MEMBER\",\"expiresInHours\":720}")).getBody();
+        var forB=(TeamController.Invitation)api.invite(authA,ws,node("{\"role\":\"MEMBER\",\"expiresInHours\":1}")).getBody();
+        api.accept(authB,forB.code(),node("{}"));
+        api.changeRole(authA,ws,b,node("{\"role\":\"LEADER\"}"));
+        api.removeMember(authB,ws,a);
+        // 내보내진 팀장이 남겨 둔 초대로는 본인도 다른 사람도 들어올 수 없다
+        assertThatThrownBy(()->api.accept(authA,keptByA.code(),node("{}"))).satisfies(e->assertThat(code(e)).isEqualTo("invite_expired"));
+        assertThatThrownBy(()->api.accept(authC,keptByA.code(),node("{}"))).satisfies(e->assertThat(code(e)).isEqualTo("invite_expired"));
+        // 팀장에서 내려오면 그 사람이 만든 대기 중 초대도 회수된다
+        var forC=(TeamController.Invitation)api.invite(authB,ws,node("{\"role\":\"MEMBER\",\"expiresInHours\":1}")).getBody();
+        api.accept(authC,forC.code(),node("{}"));
+        api.changeRole(authB,ws,c,node("{\"role\":\"LEADER\"}"));
+        var pendingFromB=(TeamController.Invitation)api.invite(authB,ws,node("{\"role\":\"VIEWER\",\"expiresInHours\":1}")).getBody();
+        api.changeRole(authC,ws,b,node("{\"role\":\"MEMBER\"}"));
+        assertThatThrownBy(()->api.preview(authA,pendingFromB.code())).satisfies(e->assertThat(code(e)).isEqualTo("invite_expired"));
+        assertThatThrownBy(()->api.accept(authA,pendingFromB.code(),node("{}"))).satisfies(e->assertThat(code(e)).isEqualTo("invite_expired"));
+        // 회수: 팀원이 아니면 404, 팀원이지만 팀장이 아니면 403
+        var pendingFromC=(TeamController.Invitation)api.invite(authC,ws,node("{\"role\":\"VIEWER\",\"expiresInHours\":1}")).getBody();
+        assertThatThrownBy(()->api.revoke(authA,pendingFromC.id())).satisfies(e->assertThat(code(e)).isEqualTo("not_found"));
+        assertThatThrownBy(()->api.revoke(authB,pendingFromC.id())).satisfies(e->assertThat(code(e)).isEqualTo("forbidden"));
+        api.revoke(authC,pendingFromC.id());
+    }
 }

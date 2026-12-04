@@ -1,9 +1,13 @@
 package com.cadora.server.auth;
 
+import jakarta.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import io.github.thibaultmeyer.cuid.CUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,6 +40,10 @@ public class AuthController {
     private final RefreshSessions sessions;
     private final GithubDeviceFlow github;
     private final boolean devLogin;
+    /** 기기 코드 발급은 요청자별·전체 횟수를 10분 창으로 제한한다(GitHub 호출과 상태 보관을 보호). */
+    private final RateLimiter deviceStarts;
+    /** 비어 있지 않으면 이 GitHub 숫자 ID만 로그인·토큰 갱신을 허용한다. */
+    private final Set<String> allowedGithubIds;
 
     public AuthController(JdbcTemplate jdbc, PlatformTransactionManager manager, Environment environment,
             @Value("${cadora.auth.signing-key}") String key,
@@ -60,14 +68,25 @@ public class AuthController {
         this.sessions = new RefreshSessions(jdbc, transactions, tokens, clock);
         this.github = new GithubDeviceFlow(environment.getProperty("cadora.auth.github-client-id", ""), provider, clock);
         this.devLogin = DevLoginPolicy.enabled(environment,enabled);
+        this.deviceStarts = new RateLimiter(environment.getProperty("cadora.auth.device-start-limit", Integer.class, 20),
+            environment.getProperty("cadora.auth.device-start-total-limit", Integer.class, 120), Duration.ofMinutes(10), clock);
+        this.allowedGithubIds = githubIds(environment.getProperty("cadora.auth.allowed-github-ids", ""));
     }
 
     record DeviceRequest(String deviceCode) {}
     @PostMapping("/auth/github/device")
-    ResponseEntity<?> device(@RequestBody(required=false) JsonNode input) {
+    ResponseEntity<?> device(@RequestBody(required=false) JsonNode input, HttpServletRequest request) {
         if(input==null || !input.isObject() || !input.isEmpty())return error(HttpStatus.BAD_REQUEST,"invalid_request");
+        if(!github.configured())return notConfigured();
+        var decision=deviceStarts.acquire(client(request));
+        if(!decision.allowed())return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After",String.valueOf(decision.retryAfterSeconds()))
+            .body(Map.of("error",Map.of("code","rate_limited","message","rate_limited","details",Map.of("retryAfterSeconds",decision.retryAfterSeconds()))));
         try { return ResponseEntity.ok(github.start()); }
+        catch (GithubDeviceFlow.NotConfigured e) { return notConfigured(); }
         catch (GithubDeviceFlow.Unavailable e) { return error(HttpStatus.SERVICE_UNAVAILABLE,"provider_unavailable"); }
+    }
+    private static ResponseEntity<?> notConfigured() {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error",Map.of("code","provider_unavailable","message","provider_unavailable","details",Map.of("reason","not_configured"))));
     }
 
     @PostMapping("/auth/github/poll")
@@ -84,12 +103,14 @@ public class AuthController {
                 case "denied" -> error(HttpStatus.FORBIDDEN,"device_denied");
                 case "expired" -> error(HttpStatus.GONE,"device_expired");
                 case "slow_down" -> ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of("error",Map.of("code","slow_down","message","slow_down","details",Map.of("retryAfterSeconds",result.retryAfter()))));
-                case "success" -> transactions.execute(status->{
+                case "success" -> {
+                    if(!allowedGithubIds.isEmpty() && !allowedGithubIds.contains(result.identity().githubId()))yield error(HttpStatus.FORBIDDEN,"account_not_allowed");
+                    yield transactions.execute(status->{
                     var identity=result.identity(); String newId=CUID.randomCUID1().toString();
                     jdbc.update("INSERT INTO users(id,github_id,display_name,avatar_url,created_at) VALUES(?,?,?,?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE display_name=VALUES(display_name),avatar_url=VALUES(avatar_url)",newId,identity.githubId(),identity.displayName(),identity.avatarUrl());
                     User user=jdbc.queryForObject("SELECT id,display_name,avatar_url FROM users WHERE github_id=?",(row,n)->new User(row.getString(1),row.getString(2),row.getString(3)),identity.githubId());
-                    var session=sessions.create(user.id()); return ResponseEntity.ok(new Login(tokens.issueAccessToken(user.id()),session.token(),user));
-                });
+                    var session=sessions.create(user.id()); return ResponseEntity.ok(new Login(tokens.issueAccessToken(user.id(),session.familyId()),session.token(),user));
+                });}
                 default -> error(HttpStatus.SERVICE_UNAVAILABLE,"provider_unavailable");
             };
         } catch(GithubDeviceFlow.Unavailable e) {return error(HttpStatus.SERVICE_UNAVAILABLE,"provider_unavailable");}
@@ -109,7 +130,7 @@ public class AuthController {
             User user = new User(CUID.randomCUID1().toString(), request.displayName().trim(), null);
             jdbc.update("INSERT INTO users(id,display_name,created_at) VALUES(?,?,UTC_TIMESTAMP(6))", user.id(), user.displayName());
             var session = sessions.create(user.id());
-            return ResponseEntity.ok(new Login(tokens.issueAccessToken(user.id()), session.token(), user));
+            return ResponseEntity.ok(new Login(tokens.issueAccessToken(user.id(), session.familyId()), session.token(), user));
         });
     }
 
@@ -122,7 +143,10 @@ public class AuthController {
         if (request == null || request.refreshToken() == null || request.refreshToken().isBlank()) return error(HttpStatus.BAD_REQUEST, "invalid_request");
         var result = sessions.rotate(request.refreshToken());
         if (result.status() != RefreshSessions.Status.SUCCESS) return error(HttpStatus.UNAUTHORIZED, "unauthenticated");
-        return ResponseEntity.ok(new TokenPair(tokens.issueAccessToken(result.issued().userId()), result.issued().token()));
+        var issued = result.issued();
+        // 허용 목록에서 빠진 계정은 다음 갱신 때 세션 계열째 끊는다.
+        if (!allowed(issued.userId())) { sessions.revokeFamily(issued.familyId()); return error(HttpStatus.UNAUTHORIZED, "unauthenticated"); }
+        return ResponseEntity.ok(new TokenPair(tokens.issueAccessToken(issued.userId(), issued.familyId()), issued.token()));
     }
 
     @PostMapping("/auth/logout")
@@ -156,6 +180,30 @@ public class AuthController {
     private String authenticate(String authorization) {
         if (authorization == null || !authorization.startsWith("Bearer ") || authorization.length() <= 7) return null;
         try { return tokens.authenticate(authorization.substring(7)); } catch (JwtException ex) { return null; }
+    }
+    private boolean allowed(String userId) {
+        if (allowedGithubIds.isEmpty()) return true;
+        List<String> ids = jdbc.query("SELECT github_id FROM users WHERE id=?", (row, n) -> row.getString(1), userId);
+        // 개발 로그인 사용자(github_id 없음)는 production에서 만들 수 없다.
+        return !ids.isEmpty() && (ids.getFirst() == null || allowedGithubIds.contains(ids.getFirst()));
+    }
+    static Set<String> githubIds(String raw) {
+        Set<String> ids = new HashSet<>();
+        for (String part : raw.trim().split("[,\\s]+")) {
+            if (part.isEmpty()) continue;
+            if (!part.matches("[1-9][0-9]{0,19}")) throw new IllegalStateException("cadora.auth.allowed-github-ids에는 GitHub 숫자 ID를 쉼표로 구분해 적어요");
+            ids.add(part);
+        }
+        return Set.copyOf(ids);
+    }
+    /** 플랫폼 프록시가 덧붙인 마지막 X-Forwarded-For 값(클라이언트가 바꿀 수 없음), 없으면 접속 주소. */
+    private static String client(HttpServletRequest request) {
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null) {
+            String last = forwarded.substring(forwarded.lastIndexOf(',') + 1).trim();
+            if (!last.isEmpty() && last.length() <= 64) return last;
+        }
+        return String.valueOf(request.getRemoteAddr());
     }
     private static boolean stringField(JsonNode input,String field) {
         return input!=null && input.isObject() && input.size()==1 && input.has(field) && input.get(field).isString();

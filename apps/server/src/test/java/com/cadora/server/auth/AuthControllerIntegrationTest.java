@@ -38,6 +38,29 @@ class AuthControllerIntegrationTest {
         } finally { deleteUser(login.user().id()); }
     }
 
+    @Test void deviceStartExplainsMissingClientId() {
+        var response = new AuthController(jdbc, manager, new MockEnvironment(), KEY, false).device(new tools.jackson.databind.json.JsonMapper().readTree("{}"), new org.springframework.mock.web.MockHttpServletRequest());
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(String.valueOf(response.getBody())).contains("provider_unavailable").contains("not_configured");
+    }
+
+    @Test void refreshEndsSessionsOfAccountsOutsideTheAllowlist() {
+        var env = new MockEnvironment().withProperty("cadora.auth.allowed-github-ids", " 1, 2 ");
+        var controller = new AuthController(jdbc, manager, env, KEY, false);
+        var clock = java.time.Clock.systemUTC();
+        var sessions = new RefreshSessions(jdbc, new org.springframework.transaction.support.TransactionTemplate(manager), new TokenService(KEY.getBytes(java.nio.charset.StandardCharsets.UTF_8), clock), clock);
+        String allowed = java.util.UUID.randomUUID().toString(), removed = java.util.UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO users(id,github_id,display_name,created_at) VALUES(?,?,?,UTC_TIMESTAMP(6))", allowed, "1", "allowed");
+        jdbc.update("INSERT INTO users(id,github_id,display_name,created_at) VALUES(?,?,?,UTC_TIMESTAMP(6))", removed, "3", "removed");
+        try {
+            assertThat(controller.refresh(new AuthController.TokenRequest(sessions.create(allowed).token())).getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(controller.refresh(new AuthController.TokenRequest(sessions.create(removed).token())).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM refresh_sessions WHERE user_id=? AND revoked_at IS NULL", Integer.class, removed)).isZero();
+        } finally { deleteUser(allowed); deleteUser(removed); }
+        assertThat(AuthController.githubIds("")).isEmpty();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> AuthController.githubIds("alice")).isInstanceOf(IllegalStateException.class);
+    }
+
     @Test void productionAndDefaultDisableDevLogin() {
         var prod = new MockEnvironment().withProperty("NODE_ENV", "production");
         assertThat(new AuthController(jdbc, manager, prod, KEY, true).devLogin(new AuthController.LoginRequest("user")).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);

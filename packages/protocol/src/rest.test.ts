@@ -7,10 +7,14 @@ describe('REST 요청 계약', () => {
     expect(workspaceCreateSchema.safeParse({ name: ' ', type: 'DEV_TEAM' }).success).toBe(false);
     expect(workspaceCreateSchema.safeParse({ name: '팀', type: 'PERSONAL' }).success).toBe(false);
     expect(workspacePatchSchema.safeParse({}).success).toBe(false);
+    expect(workspacePatchSchema.safeParse({ discordUrl: 'https://discord.gg/abc' }).success).toBe(true);
+    expect(workspacePatchSchema.safeParse({ discordUrl: 'javascript:alert(1)' }).success).toBe(false);
   });
   it('초대를 통한 팀장 역할 발급과 잘못된 만료시간을 거부한다', () => {
     expect(inviteRequestSchema.safeParse({ role: 'MEMBER', expiresInHours: 72 }).success).toBe(true);
     expect(inviteRequestSchema.safeParse({ role: 'LEADER', expiresInHours: 72 }).success).toBe(false);
     expect(inviteRequestSchema.safeParse({ role: 'VIEWER', expiresInHours: 0 }).success).toBe(false);
+    expect(inviteRequestSchema.safeParse({ role: 'VIEWER', expiresInHours: 720 }).success).toBe(true);
+    expect(inviteRequestSchema.safeParse({ role: 'VIEWER', expiresInHours: 721 }).success).toBe(false);
   });
 });
