@@ -11,6 +11,10 @@
  *   (셸이 스스로 끝났을 때, 셸을 먼저 끈 뒤 kill()해서 출력이 더 오지 않을 때). 그래서 닫거나 끝나면 직접 끝낸다(releaseConout).
  * - 앱을 끌 때는 터미널을 끈 뒤 node-pty가 종료를 알릴 때까지 기다린다(disposeAll). 알림이 오기 전에 앱 프로세스가 끝나면
  *   Windows에서 Electron이 0xC0000409로 비정상 종료했다(0.4.1, 터미널 2개 이상에서 매번).
+ * - pty는 하나씩 닫고, Windows에서는 셸 종료 알림을 받은 뒤에 닫는다(kill). node-pty 1.1.0(Windows)은 셸이 끝나면 다른 스레드에서
+ *   프로세스 핸들을 닫고 내부 목록에서 지우는데(잠금 없음), 그 사이에 pty.kill()이 같은 목록을 읽거나 여러 셸이 한꺼번에
+ *   끝나면 앱이 드물게 비정상 종료(0xC0000005)했다(터미널 4개를 한꺼번에 끌 때 14번 중 1번).
+ *   macOS·Linux는 기다리지 않는다: 대화형 셸은 SIGTERM을 무시해서 pty.kill()(SIGHUP)을 불러야 끝난다.
  * - 새 터미널은 화면이 마지막으로 알려 준 크기로 띄운다. 100x28로 띄우고 나중에 줄이면 Claude Code가 처음 그린 화면이
  *   좁은 터미널에서 줄바꿈되어 깨졌다.
  * - 출력은 16ms 단위로 묶어 화면에 보내고, 다시 그릴 때를 위해 최근 출력 일부를 보관한다.
@@ -24,8 +28,10 @@ import { userShell } from './shell-path';
 import { newId } from './workspaces';
 
 const BACKLOG_LIMIT = 200_000;
-/** 앱을 끌 때 node-pty의 종료 알림을 기다리는 최대 시간. index.ts의 종료 정리 전체 제한(5초) 안에 들어가야 한다. */
-export const QUIT_EXIT_WAIT_MS = 2000;
+/** 셸을 끈 뒤 pty.kill() 전에 종료 알림을 기다리는 최대 시간(터미널 하나). */
+export const KILL_EXIT_WAIT_MS = 1000;
+/** 앱을 끌 때 터미널 정리에 쓰는 최대 시간. index.ts의 종료 정리 전체 제한(5초) 안에 들어가야 한다. */
+export const QUIT_EXIT_WAIT_MS = 3000;
 /** 화면이 아직 크기를 알려 주지 않았을 때 새 터미널 크기. */
 const DEFAULT_SIZE = { cols: 100, rows: 28 };
 /** 끝난 에이전트 터미널은 워크스페이스마다 이만큼만 남긴다(나머지는 오래된 것부터 닫는다). */
@@ -126,7 +132,18 @@ export function nativeExitDelivered(proc: pty.IPty): boolean {
   return agent._exitCode !== undefined;
 }
 
+/** 화면용 onExit와 네이티브 종료 알림이 모두 왔다. */
+function exitSettled(t: Term): boolean {
+  return !t.info.alive && nativeExitDelivered(t.proc);
+}
+
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** cond가 참이 되거나 ms가 지날 때까지 기다린다. */
+async function waitUntil(cond: () => boolean, ms: number): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!cond() && Date.now() < deadline) await delay(20);
+}
 
 function spawnPty(spec: SpawnSpec, size: { cols: number; rows: number }): pty.IPty {
   const options = { name: 'xterm-256color', cols: size.cols, rows: size.rows, cwd: spec.cwd, env: spec.env };
@@ -225,11 +242,11 @@ export class TerminalManager {
     return drop;
   }
 
-  /** 트리 종료 → pty 닫기 → 목록에서 뺀다. */
-  async close(termId: string): Promise<void> {
+  /** 트리 종료 → pty 닫기 → 목록에서 뺀다. until: 종료 알림을 기다릴 수 있는 마지막 시각(앱 종료용). */
+  async close(termId: string, until = Infinity): Promise<void> {
     const t = this.terms.get(termId);
     if (!t) return;
-    if (t.info.alive) await this.kill(t);
+    if (t.info.alive) await this.kill(t, until);
     this.terms.delete(termId);
     this.publish(t.info.wsId);
   }
@@ -240,14 +257,23 @@ export class TerminalManager {
     if (t && t.info.alive) await this.kill(t);
   }
 
-  private async kill(t: Term): Promise<void> {
-    await killTree(t.proc.pid);
-    try {
-      t.proc.kill();
-    } catch {
-      /* 이미 닫혔다 */
-    }
-    releaseConout(t.proc);
+  /** pty를 닫는 작업 줄: 여러 터미널을 한꺼번에 닫아도 하나씩 닫는다(위 설명). */
+  private killing: Promise<void> = Promise.resolve();
+
+  /** 프로세스 트리 종료 → (Windows) 종료 알림(최대 KILL_EXIT_WAIT_MS, until까지) → pty.kill(). */
+  private kill(t: Term, until = Infinity): Promise<void> {
+    const run = this.killing.then(async () => {
+      await killTree(t.proc.pid);
+      if (process.platform === 'win32') await waitUntil(() => exitSettled(t), Math.max(0, Math.min(KILL_EXIT_WAIT_MS, until - Date.now())));
+      try {
+        t.proc.kill();
+      } catch {
+        /* 이미 닫혔다 */
+      }
+      releaseConout(t.proc);
+    });
+    this.killing = run.catch(() => undefined);
+    return run;
   }
 
   async closeWorkspace(wsId: string): Promise<void> {
@@ -255,13 +281,13 @@ export class TerminalManager {
   }
 
   /**
-   * 앱 종료: 모든 터미널을 끄고, node-pty가 종료를 알릴 때까지(화면용 onExit와 네이티브 알림 모두, 최대 waitMs) 기다린다.
+   * 앱 종료: 모든 터미널을 끄고, node-pty가 종료를 알릴 때까지(화면용 onExit와 네이티브 알림 모두) 기다린다(전체 최대 waitMs).
    * 실행 중에 닫을 때는 앱이 계속 돌아서 알림이 나중에 와도 되지만, 끄는 중에는 알림이 오기 전에 프로세스가 끝나면 안 된다.
    */
   async disposeAll(waitMs = QUIT_EXIT_WAIT_MS): Promise<void> {
-    const alive = [...this.terms.values()].filter((t) => t.info.alive);
-    await Promise.all([...this.terms.keys()].map((id) => this.close(id)));
-    const deadline = Date.now() + waitMs;
-    while (alive.some((t) => t.info.alive || !nativeExitDelivered(t.proc)) && Date.now() < deadline) await delay(20);
+    const until = Date.now() + waitMs;
+    const all = [...this.terms.values()];
+    await Promise.all(all.map((t) => this.close(t.info.termId, until)));
+    await waitUntil(() => all.every(exitSettled), Math.max(0, until - Date.now()));
   }
 }

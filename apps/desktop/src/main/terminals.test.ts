@@ -12,11 +12,13 @@ const mock = vi.hoisted(() => {
     native: (code: number) => void;
     opts: Record<string, unknown>;
     disposed: number;
+    /** pty.kill() 호출 수 */
+    killed: number;
   };
   const ptys: Fake[] = [];
   const events: Array<[string, unknown]> = [];
   const spawn = vi.fn((_file: string, _args: string[], opts: Record<string, unknown>) => {
-    const f: Fake = { pid: 1000 + ptys.length, data: () => undefined, exit: () => undefined, native: () => undefined, opts, disposed: 0 };
+    const f: Fake = { pid: 1000 + ptys.length, data: () => undefined, exit: () => undefined, native: () => undefined, opts, disposed: 0, killed: 0 };
     // node-pty 1.1.0 내부: 출력 중계 Worker, 네이티브 종료 알림
     const agent: { _exitCode?: number; _$onProcessExit: () => void; _conoutSocketWorker: { dispose: () => void } } = {
       _$onProcessExit: () => undefined,
@@ -33,15 +35,24 @@ const mock = vi.hoisted(() => {
       onExit: (cb: (e: { exitCode: number }) => void) => (f.exit = (exitCode) => cb({ exitCode })),
       write: () => undefined,
       resize: () => undefined,
-      kill: () => undefined,
+      kill: () => {
+        f.killed += 1;
+      },
     };
   });
-  return { ptys, events, spawn };
+  const execCalls: string[][] = [];
+  return { ptys, events, spawn, execCalls };
 });
 vi.mock('node-pty', () => ({ spawn: mock.spawn }));
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir() }, safeStorage: { isEncryptionAvailable: () => false } }));
 vi.mock('./events', () => ({ emit: (name: string, payload: unknown) => mock.events.push([name, payload]) }));
-vi.mock('node:child_process', async (orig) => ({ ...(await orig<typeof import('node:child_process')>()), execFile: (_f: string, _a: string[], _o: unknown, cb: () => void) => cb() }));
+vi.mock('node:child_process', async (orig) => ({
+  ...(await orig<typeof import('node:child_process')>()),
+  execFile: (_f: string, a: string[], _o: unknown, cb: () => void) => {
+    mock.execCalls.push(a);
+    cb();
+  },
+}));
 
 const { Backlog, TerminalManager, KEEP_EXITED_AGENT_TERMINALS, nativeExitDelivered } = await import('./terminals');
 
@@ -72,6 +83,19 @@ describe('터미널 최근 출력(Backlog)', () => {
 
 describe('터미널 관리', () => {
   const spec = (kind: 'shell' | 'agent', wsId = 'ws1') => ({ wsId, title: 't', kind, cwd: tmpdir(), env: {}, file: 'sh', args: [] });
+  /** Windows 동작(taskkill·종료 알림 대기)을 가짜 시계로 시험한다. */
+  const onWindows = async (fn: () => Promise<void>) => {
+    const real = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    vi.useFakeTimers();
+    try {
+      await fn();
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(process, 'platform', { value: real });
+    }
+  };
+  const taskkilled = () => mock.execCalls.map((a) => Number(a[1]));
 
   it('셸이 끝나면 아직 보내지 않은 마지막 출력을 먼저 보내고 종료 표시를 붙인다', () => {
     const m = new TerminalManager();
@@ -92,7 +116,10 @@ describe('터미널 관리', () => {
     const m = new TerminalManager();
     const a = m.spawn(spec('shell'));
     const pa = mock.ptys.at(-1)!;
-    await m.close(a.termId);
+    const closing = m.close(a.termId);
+    pa.exit(0);
+    pa.native(0);
+    await closing;
     signal.mockRestore();
     expect(pa.disposed).toBeGreaterThanOrEqual(1);
     m.spawn(spec('shell'));
@@ -150,10 +177,77 @@ describe('터미널 관리', () => {
     expect(nativeExitDelivered({ _agent: { _$onProcessExit: onExit, _exitCode: 0 } } as never)).toBe(true);
   });
 
-  it('앱을 끌 때 node-pty가 종료를 알릴 때까지(화면용·네이티브 모두) 기다린다', async () => {
-    vi.useFakeTimers();
+  it('Windows: pty.kill()은 셸 종료 알림(화면용·네이티브)이 모두 온 뒤에 부르고, 오지 않으면 1초 뒤에 부른다', () =>
+    onWindows(async () => {
+      const m = new TerminalManager();
+      const a = m.spawn(spec('shell', 'wsK'));
+      const pa = mock.ptys.at(-1)!;
+      const closingA = m.close(a.termId);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(taskkilled()).toContain(pa.pid);
+      expect(pa.killed).toBe(0);
+      pa.exit(0);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(pa.killed).toBe(0);
+      pa.native(0);
+      await vi.advanceTimersByTimeAsync(40);
+      expect(pa.killed).toBe(1);
+      await closingA;
+
+      const b = m.spawn(spec('shell', 'wsK'));
+      const pb = mock.ptys.at(-1)!;
+      const closingB = m.close(b.termId);
+      await vi.advanceTimersByTimeAsync(900);
+      expect(pb.killed).toBe(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(pb.killed).toBe(1);
+      await closingB;
+    }));
+
+  it('Windows: 여러 터미널을 한꺼번에 닫아도 하나씩 끈다(앞 터미널을 다 닫은 뒤 다음 셸을 끈다)', () =>
+    onWindows(async () => {
+      const m = new TerminalManager();
+      m.spawn(spec('shell', 'wsO'));
+      const p1 = mock.ptys.at(-1)!;
+      m.spawn(spec('shell', 'wsO'));
+      const p2 = mock.ptys.at(-1)!;
+      mock.execCalls.length = 0;
+      const closing = m.closeWorkspace('wsO');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(taskkilled()).toEqual([p1.pid]);
+      p1.exit(0);
+      p1.native(0);
+      await vi.advanceTimersByTimeAsync(40);
+      expect(p1.killed).toBe(1);
+      expect(taskkilled()).toEqual([p1.pid, p2.pid]);
+      p2.exit(0);
+      p2.native(0);
+      await vi.advanceTimersByTimeAsync(40);
+      await closing;
+      expect(p2.killed).toBe(1);
+      expect(m.list('wsO')).toEqual([]);
+    }));
+
+  it('macOS·Linux: 셸 종료를 기다리지 않고 바로 pty.kill()로 끈다(대화형 셸은 SIGTERM을 무시한다)', async () => {
     const signal = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    vi.useFakeTimers();
     try {
+      const m = new TerminalManager();
+      const a = m.spawn(spec('shell', 'wsU'));
+      const pa = mock.ptys.at(-1)!;
+      const closing = m.close(a.termId);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(signal).toHaveBeenCalled();
+      expect(pa.killed).toBe(1);
+      await closing;
+    } finally {
+      vi.useRealTimers();
+      signal.mockRestore();
+    }
+  });
+
+  it('Windows: 앱을 끌 때 모든 터미널의 종료 알림을 기다린 뒤 돌아간다', () =>
+    onWindows(async () => {
       const m = new TerminalManager();
       m.spawn(spec('shell', 'wsQ'));
       const p1 = mock.ptys.at(-1)!;
@@ -163,11 +257,11 @@ describe('터미널 관리', () => {
       const disposing = m.disposeAll().then(() => {
         done = true;
       });
-      await vi.advanceTimersByTimeAsync(300);
-      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
       p1.exit(0);
       p1.native(0);
       // 화면용 알림만 오고 네이티브 알림은 아직이다.
+      await vi.advanceTimersByTimeAsync(100);
       p2.exit(1);
       await vi.advanceTimersByTimeAsync(300);
       expect(done).toBe(false);
@@ -176,30 +270,21 @@ describe('터미널 관리', () => {
       expect(done).toBe(true);
       await disposing;
       expect(m.list('wsQ')).toEqual([]);
-    } finally {
-      signal.mockRestore();
-      vi.useRealTimers();
-    }
-  });
+    }));
 
-  it('종료 알림이 끝내 오지 않아도 정해진 시간이 지나면 앱 종료를 막지 않는다', async () => {
-    vi.useFakeTimers();
-    const signal = vi.spyOn(process, 'kill').mockImplementation(() => true);
-    try {
+  it('Windows: 종료 알림이 끝내 오지 않아도 정해진 시간 안에 앱 종료 정리를 마친다', () =>
+    onWindows(async () => {
       const m = new TerminalManager();
-      m.spawn(spec('shell', 'wsR'));
+      for (let i = 0; i < 4; i++) m.spawn(spec('shell', 'wsR'));
       let done = false;
-      const disposing = m.disposeAll(500).then(() => {
+      const disposing = m.disposeAll(1500).then(() => {
         done = true;
       });
-      await vi.advanceTimersByTimeAsync(400);
+      await vi.advanceTimersByTimeAsync(1400);
       expect(done).toBe(false);
       await vi.advanceTimersByTimeAsync(200);
       expect(done).toBe(true);
       await disposing;
-    } finally {
-      signal.mockRestore();
-      vi.useRealTimers();
-    }
-  });
+      expect(mock.ptys.slice(-4).map((f) => f.killed)).toEqual([1, 1, 1, 1]);
+    }));
 });
