@@ -9,6 +9,7 @@ import { ReconnectingSync, type SyncStateAdapter } from './ReconnectingSync';
 import { AuthenticatedQueueSession } from './AuthenticatedQueueSession';
 import { AtomicRecoveryStore } from './AtomicRecoveryStore';
 import { SecureRefreshSession } from './SecureRefreshSession';
+import { TeamIsolatedSync } from './TeamIsolatedSync';
 
 const origin = 'http://127.0.0.1:18081';
 const dirs: string[] = [];
@@ -32,6 +33,16 @@ it('stops without requesting credentials after cancellation', async () => {
     expired: () => { expired++; },
   }, emptyState);
   sync.stop(); await sync.start(); expect(refreshes).toBe(0); expect(expired).toBe(0);
+});
+
+it('does not open team state when the authenticated account differs from the owner', async () => {
+  let reads = 0; let expired = 0;
+  const sync = new TeamIsolatedSync(origin, queue(), () => null, {
+    current: async () => ({ accountId: 'other', accessToken: 'token' }),
+    refresh: async () => { throw new Error('unexpected'); }, expired: () => { expired++; },
+  }, { ...emptyState, cursors: async () => { reads++; return []; } }, 'owner', ['team']);
+  await sync.start();
+  expect(reads).toBe(0); expect(expired).toBe(0);
 });
 
 describe.skipIf(process.env['CADORA_SYNC_INTEGRATION'] !== 'true')('actual MySQL-backed server', () => {
@@ -127,6 +138,37 @@ describe.skipIf(process.env['CADORA_SYNC_INTEGRATION'] !== 'true')('actual MySQL
       const restored = new AtomicRecoveryStore(path, auth.user.id, ws.id).read();
       expect(restored?.cursor).toBe('5');
       expect(restored?.messages.map(message => message.t)).toContain('state.changed');
+    } finally { sync.stop(); await running; }
+  }, 20_000);
+
+  it('recovers and publishes for one team while another team repeatedly fails recovery', async () => {
+    const auth = await login(); const bad = await workspace(auth.accessToken); const good = await workspace(auth.accessToken); const q = queue();
+    const badId = enqueue(q, bad.id, auth.user.id); enqueue(q, good.id, auth.user.id);
+    for (const ws of [bad, good]) {
+      expect(ws.id).toMatch(/^[a-z0-9]+$/);
+      execFileSync('docker', ['exec', 'cadora-task-1115-mysql', 'mysql', '-ucadora', '-plocal-test', 'cadora', '-e', `UPDATE workspaces SET deleted_event_seq=5,last_event_seq=5 WHERE id='${ws.id}'`]);
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'cadora-isolation-')); dirs.push(dir);
+    const store = new AtomicRecoveryStore(join(dir, 'good.json'), auth.user.id, good.id);
+    let failed = 0; let committed = false;
+    const sync = new TeamIsolatedSync(origin, q, () => 101, {
+      current: async () => ({ accountId: auth.user.id, accessToken: auth.accessToken }),
+      refresh: async () => { throw new Error('unexpected'); }, expired: () => {},
+    }, {
+      ...emptyState,
+      cursors: async () => [{ id: bad.id, afterSeq: '1' }, { id: good.id, afterSeq: store.read()?.cursor ?? '1' }],
+      stageSnapshot: async (_account, snapshot) => {
+        if (snapshot.workspaceId === bad.id) { failed++; throw new Error('team_storage_failed'); }
+        store.stageSnapshot(snapshot);
+      },
+      stageRecoveryMessage: async (_account, _id, message) => { store.stageMessage(message); },
+      commitSnapshot: async (_account, snapshot) => { store.commitSnapshot(snapshot); committed = true; },
+    }, auth.user.id, [bad.id, good.id]);
+    const running = sync.start();
+    try {
+      await until(() => failed > 0 && committed && q.next(auth.user.id, good.id, 101) === null);
+      expect(q.next(auth.user.id, bad.id, 101)?.id).toBe(badId);
+      expect(new AtomicRecoveryStore(join(dir, 'good.json'), auth.user.id, good.id).read()?.cursor).toBe('5');
     } finally { sync.stop(); await running; }
   }, 20_000);
 
