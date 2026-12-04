@@ -1,0 +1,40 @@
+import { app, BrowserWindow } from 'electron';
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { WorkspaceStore } from '../src/main/workspace/store';
+import { registerWorkspaceIpc } from '../src/main/workspace/ipc';
+import { BrowserManager } from '../src/main/browser/manager';
+import { registerBrowserIpc } from '../src/main/browser/ipc';
+
+const dir = mkdtempSync(join(tmpdir(), 'cadora-ipc-profile-'));
+app.setPath('userData', dir); app.enableSandbox(); app.on('window-all-closed', () => {});
+const timeout = setTimeout(() => { console.error('workspace browser IPC timeout'); app.exit(1); }, 30000);
+void app.whenReady().then(async () => {
+  let store = new WorkspaceStore(join(dir, 'workspaces.json'));
+  const win = new BrowserWindow({ show: false, webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  const manager = new BrowserManager(() => win, () => store.list());
+  registerWorkspaceIpc(store, () => win, async () => manager.syncWorkspaces(await store.list()));
+  registerBrowserIpc(manager, () => win);
+  await win.loadURL('data:text/html,<html><body>smoke</body></html>');
+  const result = await win.webContents.executeJavaScript(`(async () => {
+    const settings = { localPath: 'C:/test', downloadDir: 'C:/test/자료', partition: '', privateTabs: [], env: [], aiScope: { tabs: false, files: false, terminal: false } };
+    const a = await window.cadora.workspace.create({ name: 'A', type: 'CUSTOM', settings });
+    const b = await window.cadora.workspace.create({ name: 'B', type: 'CUSTOM', settings });
+    await window.cadora.workspace.activate(b.id);
+    const tab = await window.cadora.browser.openTab(b.id, 'https://example.invalid/');
+    await window.cadora.browser.showView(b.id, tab.id, { x: 0, y: 0, width: 200, height: 200 });
+    const list = await window.cadora.browser.listTabs(b.id);
+    await window.cadora.workspace.activate(a.id);
+    const blockedBackground = await window.cadora.browser.showView(b.id, tab.id, { x: 0, y: 0, width: 200, height: 200 }).then(() => false, e => e.code === 'invalid_input');
+    await window.cadora.workspace.activate(b.id);
+    const rejected = await window.cadora.browser.openTab(b.id, 'file:///etc/passwd').then(() => false, e => e.code === 'invalid_input');
+    await window.cadora.browser.closeTab(b.id, tab.id);
+    return { count: list.private.length, rejected, blockedBackground, states: (await window.cadora.workspace.list()).map(w => w.state) };
+  })()`);
+  if (result.count !== 1 || !result.rejected || !result.blockedBackground || result.states.join(',') !== 'background,active') throw new Error('IPC result mismatch');
+  store = new WorkspaceStore(join(dir, 'workspaces.json'));
+  if ((await store.list()).map(w => w.state).join(',') !== 'background,active') throw new Error('storage reload mismatch');
+  manager.dispose(); win.destroy(); await rm(dir, { recursive: true, force: true }); clearTimeout(timeout); console.log('workspace and browser sandbox IPC passed'); app.exit(0);
+}).catch(error => { clearTimeout(timeout); console.error(error); app.exit(1); });

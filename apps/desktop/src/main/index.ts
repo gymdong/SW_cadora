@@ -1,5 +1,7 @@
 import { app, BrowserWindow, shell } from 'electron';
 import { join } from 'node:path';
+import { BrowserManager } from './browser/manager';
+import { registerBrowserIpc } from './browser/ipc';
 import { WorkspaceStore } from './workspace/store';
 import { registerWorkspaceIpc } from './workspace/ipc';
 import { isAllowedAppNavigation, isExternalHttpUrl } from './security';
@@ -51,10 +53,17 @@ function createMainWindow(): BrowserWindow {
 
 void app.whenReady().then(() => {
   let mainWindow: BrowserWindow | undefined = createMainWindow();
-  registerWorkspaceIpc(new WorkspaceStore(join(app.getPath('userData'), 'workspaces.json')), () => mainWindow);
+  const store = new WorkspaceStore(join(app.getPath('userData'), 'workspaces.json'));
+  const browser = new BrowserManager(() => mainWindow, () => store.list());
+  registerWorkspaceIpc(store, () => mainWindow, async () => browser.syncWorkspaces(await store.list()));
+  registerBrowserIpc(browser, () => mainWindow);
+  mainWindow.on('close', () => browser.dispose());
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow();
+    if (BrowserWindow.getAllWindows().length === 0) {
+      mainWindow = createMainWindow();
+      mainWindow.on('close', () => browser.dispose());
+    }
   });
 });
 

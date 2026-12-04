@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { LocalWorkspace, WorkspaceType } from '@cadora/protocol';
+import { BrowserPanel } from './BrowserPanel';
 
 export function App() {
   const [items, setItems] = useState<LocalWorkspace[]>([]);
@@ -9,6 +10,7 @@ export function App() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const api = window.cadora.workspace;
+  const browserError = useCallback((message: string) => setError(message), []);
   async function refresh() { if (!api) throw new Error('워크스페이스 기능을 사용할 수 없습니다.'); setItems(await api.list()); }
   useEffect(() => {
     if (api) void api.list().then(setItems).catch(() => setError('워크스페이스 목록을 불러오지 못했습니다.'));
@@ -34,5 +36,6 @@ export function App() {
       <button disabled={busy} onClick={() => { const next = window.prompt('새 이름', ws.name); if (next !== null) void run(() => api!.update(ws.id, { name: next })); }}>이름 수정</button>{' '}
       <button disabled={busy} onClick={() => { if (window.confirm(`${ws.name}을 삭제할까요?`)) void run(() => api!.remove(ws.id)); }}>삭제</button>
     </li>)}</ul>}
+    {items.find(ws => ws.state === 'active') && <BrowserPanel key={items.find(ws => ws.state === 'active')!.id} wsId={items.find(ws => ws.state === 'active')!.id} onError={browserError} />}
   </main>;
 }
