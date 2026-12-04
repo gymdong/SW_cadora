@@ -8,7 +8,9 @@ import type { CadoraAPI } from '@cadora/protocol';
  * packages/protocol의 IPC 계약(#23)을 공유하고, #24부터 구현하는 기능만 순서대로 노출한다.
  * 아직 구현되지 않은 메서드를 존재하는 것처럼 선언하지 않도록 각 기능은 선택 속성이다.
  */
-export interface CadoraBridge extends Partial<CadoraAPI> {
+export interface CadoraBridge extends Omit<Partial<CadoraAPI>, 'team' | 'on'> {
+  readonly team: Pick<CadoraAPI['team'], 'login' | 'me' | 'logout'>;
+  onAuthChanged(callback: (status: import('@cadora/protocol').CadoraEvents['team:authChanged']['status']) => void): () => void;
   /** 'win32' | 'darwin' | 'linux' — 운영체제별 화면 처리에 쓴다. */
   readonly platform: string;
   /** @cadora/protocol의 PROTOCOL_VERSION. */

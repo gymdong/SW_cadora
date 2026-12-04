@@ -1,5 +1,6 @@
-import { app, BrowserWindow, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, shell } from 'electron';
 import { join } from 'node:path';
+import { TeamAuth } from './team/auth';
 import { isAllowedAppNavigation, isExternalHttpUrl } from './security';
 
 // 모든 renderer(앱 화면, 이후 워크스페이스 브라우저 뷰 포함)를 샌드박스로 띄운다. app ready 전에 불러야 한다.
@@ -48,6 +49,20 @@ function createMainWindow(): BrowserWindow {
 }
 
 void app.whenReady().then(() => {
+  const auth = new TeamAuth(process.env['CADORA_SERVER_URL'] ?? 'http://127.0.0.1:8080', (status) => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('team:authChanged', status);
+  });
+  const trusted = (event: Electron.IpcMainInvokeEvent) => {
+    if (!BrowserWindow.getAllWindows().some((win) => win.webContents === event.sender && event.senderFrame === win.webContents.mainFrame)) throw new Error('허용되지 않은 요청입니다.');
+  };
+  ipcMain.handle('team:login', async (event) => {
+    trusted(event);
+    const result = await auth.login();
+    await shell.openExternal(result.verificationUri);
+    return result;
+  });
+  ipcMain.handle('team:me', (event) => { trusted(event); return auth.me(); });
+  ipcMain.handle('team:logout', (event) => { trusted(event); return auth.logout(); });
   createMainWindow();
 
   app.on('activate', () => {
