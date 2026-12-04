@@ -83,10 +83,10 @@ describe('터미널 최근 출력(Backlog)', () => {
 
 describe('터미널 관리', () => {
   const spec = (kind: 'shell' | 'agent', wsId = 'ws1') => ({ wsId, title: 't', kind, cwd: tmpdir(), env: {}, file: 'sh', args: [] });
-  /** Windows 동작(taskkill·종료 알림 대기)을 가짜 시계로 시험한다. */
-  const onWindows = async (fn: () => Promise<void>) => {
+  /** 정한 플랫폼의 동작을 가짜 시계로 시험한다(시험을 돌리는 OS와 관계없이). */
+  const onPlatform = async (platform: NodeJS.Platform, fn: () => Promise<void>) => {
     const real = process.platform;
-    Object.defineProperty(process, 'platform', { value: 'win32' });
+    Object.defineProperty(process, 'platform', { value: platform });
     vi.useFakeTimers();
     try {
       await fn();
@@ -95,6 +95,8 @@ describe('터미널 관리', () => {
       Object.defineProperty(process, 'platform', { value: real });
     }
   };
+  /** Windows 동작(taskkill·종료 알림 대기)을 시험한다. */
+  const onWindows = (fn: () => Promise<void>) => onPlatform('win32', fn);
   const taskkilled = () => mock.execCalls.map((a) => Number(a[1]));
 
   it('셸이 끝나면 아직 보내지 않은 마지막 출력을 먼저 보내고 종료 표시를 붙인다', () => {
@@ -228,23 +230,22 @@ describe('터미널 관리', () => {
       expect(m.list('wsO')).toEqual([]);
     }));
 
-  it('macOS·Linux: 셸 종료를 기다리지 않고 바로 pty.kill()로 끈다(대화형 셸은 SIGTERM을 무시한다)', async () => {
-    const signal = vi.spyOn(process, 'kill').mockImplementation(() => true);
-    vi.useFakeTimers();
-    try {
-      const m = new TerminalManager();
-      const a = m.spawn(spec('shell', 'wsU'));
-      const pa = mock.ptys.at(-1)!;
-      const closing = m.close(a.termId);
-      await vi.advanceTimersByTimeAsync(50);
-      expect(signal).toHaveBeenCalled();
-      expect(pa.killed).toBe(1);
-      await closing;
-    } finally {
-      vi.useRealTimers();
-      signal.mockRestore();
-    }
-  });
+  it('macOS·Linux: 셸 종료를 기다리지 않고 바로 pty.kill()로 끈다(대화형 셸은 SIGTERM을 무시한다)', () =>
+    onPlatform('darwin', async () => {
+      const signal = vi.spyOn(process, 'kill').mockImplementation(() => true);
+      try {
+        const m = new TerminalManager();
+        const a = m.spawn(spec('shell', 'wsU'));
+        const pa = mock.ptys.at(-1)!;
+        const closing = m.close(a.termId);
+        await vi.advanceTimersByTimeAsync(50);
+        expect(signal).toHaveBeenCalled();
+        expect(pa.killed).toBe(1);
+        await closing;
+      } finally {
+        signal.mockRestore();
+      }
+    }));
 
   it('Windows: 앱을 끌 때 모든 터미널의 종료 알림을 기다린 뒤 돌아간다', () =>
     onWindows(async () => {
