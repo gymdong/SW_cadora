@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { OfflineQueue } from './OfflineQueue';
 import { ReconnectingSync, type SyncStateAdapter } from './ReconnectingSync';
 import { AuthenticatedQueueSession } from './AuthenticatedQueueSession';
+import { AtomicRecoveryStore } from './AtomicRecoveryStore';
+import { SecureRefreshSession } from './SecureRefreshSession';
 
 const origin = 'http://127.0.0.1:18081';
 const dirs: string[] = [];
@@ -96,6 +98,52 @@ describe.skipIf(process.env['CADORA_SYNC_INTEGRATION'] !== 'true')('actual MySQL
     const running = sync.start();
     try { await until(() => committed && q.next(auth.user.id, ws.id, 101) === null); expect(sequence).toBe('5'); expect(expired).toBe(false); }
     finally { sync.stop(); await running; }
+  }, 20_000);
+
+  it('persists real snapshot recovery and buffered changes across store restart', async () => {
+    const auth = await login(); const ws = await workspace(auth.accessToken); const q = queue();
+    const dir = mkdtempSync(join(tmpdir(), 'cadora-atomic-')); dirs.push(dir);
+    const path = join(dir, 'state.json'); const store = new AtomicRecoveryStore(path, auth.user.id, ws.id);
+    execFileSync('docker', ['exec', 'cadora-task-1115-mysql', 'mysql', '-ucadora', '-plocal-test', 'cadora', '-e', `UPDATE workspaces SET deleted_event_seq=5,last_event_seq=5 WHERE id='${ws.id}'`]);
+    let committed = false;
+    const sync = new ReconnectingSync(origin, q, () => 101, {
+      current: async () => ({ accountId: auth.user.id, accessToken: auth.accessToken }),
+      refresh: async () => { throw new Error('unexpected'); }, expired: () => {},
+    }, {
+      ...emptyState,
+      cursors: async () => [{ id: ws.id, afterSeq: store.read()?.cursor ?? '1' }],
+      stageSnapshot: async (_account, snapshot) => {
+        store.stageSnapshot(snapshot);
+        const changed = await fetch(`${origin}/v1/workspaces/${ws.id}/members/me/sync`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.accessToken}` }, body: JSON.stringify({ appliedVersion: 0, onboarding: { steps: [], services: [] } }) });
+        expect(changed.status).toBe(204);
+        expect(store.read()).toBeNull();
+      },
+      stageRecoveryMessage: async (_account, _workspace, message) => { store.stageMessage(message); },
+      commitSnapshot: async (_account, snapshot) => { store.commitSnapshot(snapshot); committed = true; },
+    });
+    const running = sync.start();
+    try {
+      await until(() => committed);
+      const restored = new AtomicRecoveryStore(path, auth.user.id, ws.id).read();
+      expect(restored?.cursor).toBe('5');
+      expect(restored?.messages.map(message => message.t)).toContain('state.changed');
+    } finally { sync.stop(); await running; }
+  }, 20_000);
+
+  it('rotates stored refresh credentials through the real server once for concurrent callers', async () => {
+    const auth = await login();
+    const dir = mkdtempSync(join(tmpdir(), 'cadora-auth-real-')); dirs.push(dir);
+    const fakeEncryption = { isEncryptionAvailable: () => true, encryptString: (value: string) => Buffer.from(value.split('').reverse().join('')), decryptString: (value: Buffer) => value.toString().split('').reverse().join('') };
+    const session = new SecureRefreshSession(join(dir, 'auth.json'), origin, fakeEncryption, () => {});
+    session.install(auth.user.id, auth.accessToken, auth.refreshToken);
+    const signal = new AbortController().signal;
+    const [one, two] = await Promise.all([session.refresh(auth.user.id, signal), session.refresh(auth.user.id, signal)]);
+    expect(one).toEqual(two);
+    const me = await fetch(`${origin}/v1/me`, { headers: { Authorization: `Bearer ${one.accessToken}` } });
+    expect(me.status).toBe(200);
+    const resumed = new SecureRefreshSession(join(dir, 'auth.json'), origin, fakeEncryption, () => {});
+    const again = await resumed.current(signal);
+    expect(again.accountId).toBe(auth.user.id);
   }, 20_000);
 
   it('restarts recovery without advancing the cursor when staging fails', async () => {
