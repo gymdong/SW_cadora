@@ -8,7 +8,7 @@
  *   웹 뷰는 HTML 위에 그려지므로 숨겨야 안내가 보인다. 다른 페이지가 열리면 안내를 지운다.
  * - 팝업 창은 앱 창 가운데에 두고, 열린 팝업 수만큼 비켜 띄운다(전에는 같은 자리에 정확히 겹쳐 떴다).
  */
-import { BrowserWindow, WebContentsView, screen, session, shell, type Session, type WebContents } from 'electron';
+import { BrowserWindow, WebContentsView, app, screen, session, shell, type Session, type WebContents } from 'electron';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -80,6 +80,8 @@ export async function removeLeftoverBrowserData(userData: string, profileRoot: s
 export class BrowserManager {
   private readonly ws = new Map<string, WsBrowser>();
   private readonly configured = new WeakSet<Session>();
+  /** 이번 실행에서 연 세션(파티션 이름). 연 적 없는 세션은 지울 때 새로 만들지 않는다(dispose). */
+  private readonly openedPartitions = new Set<string>();
   private readonly downloads = new Map<string, DownloadDone[]>();
   private readonly downloadPaths = new DownloadPaths();
   private shown: { wsId: string; bounds: Rect } | null = null;
@@ -107,6 +109,7 @@ export class BrowserManager {
 
   private sessionFor(wsId: string): Session {
     const w = this.workspaces.get(wsId);
+    this.openedPartitions.add(w.partition);
     const ses = session.fromPartition(w.partition);
     if (this.configured.has(ses)) return ses;
     this.configured.add(ses);
@@ -469,6 +472,9 @@ export class BrowserManager {
    * 지우기는 다시 시도하지 않는다. Electron은 세션을 앱이 끝날 때까지 열어 두어서 세션 폴더의 쿠키·저장소 파일은 늘 잠겨 있고,
    * Windows에서 rm(maxRetries)은 잠긴 파일 하나에도 약 4초를 기다린 뒤 실패했다(0.4.3까지 워크스페이스 삭제가 약 5초 걸린 원인).
    * 남은 폴더는 기록해 두었다가 다음 앱 시작 때 지운다(removeLeftoverBrowserData).
+   * 이번 실행에서 연 적 없는 세션은 새로 만들지 않고 폴더만 지운다. 지우려고 만들기만 해도 Electron이 세션을 놓지 않아
+   * 워크스페이스마다 메모리가 약 1MB 남고(main·네트워크 프로세스) 세션 폴더도 잠겨 다음 시작 때까지 남았다.
+   * 열지 않은 세션의 폴더는 잠겨 있지 않아 쿠키·저장소 파일까지 폴더째 바로 지워진다.
    */
   async dispose(wsId: string, partition: string, profileRoot?: string): Promise<void> {
     const s = this.ws.get(wsId);
@@ -477,13 +483,19 @@ export class BrowserManager {
     this.downloads.delete(wsId);
     this.closePopups(wsId);
     if (this.shown?.wsId === wsId) this.shown = null;
-    const ses = session.fromPartition(partition);
-    await ses.clearStorageData().catch(() => undefined);
-    await ses.clearCache().catch(() => undefined);
+    let sessionDir: string | null = null;
+    if (this.openedPartitions.has(partition)) {
+      const ses = session.fromPartition(partition);
+      await ses.clearStorageData().catch(() => undefined);
+      await ses.clearCache().catch(() => undefined);
+      sessionDir = ses.storagePath;
+      this.openedPartitions.delete(partition);
+    } else if (partition === `persist:${wsId}`) {
+      sessionDir = join(app.getPath('sessionData'), 'Partitions', wsId);
+    }
     // 지우는 폴더는 모양을 확인한다: <데이터 폴더>/Partitions/<워크스페이스 ID>, <프로필 폴더>/<워크스페이스 ID>.
     // (저장 파일이 손상돼 파티션 이름이 이상해도 다른 폴더를 지우지 않게)
     const dirs: string[] = [];
-    const sessionDir = ses.storagePath;
     if (sessionDir && basename(dirname(sessionDir)).toLowerCase() === 'partitions' && basename(sessionDir).toLowerCase() === wsId.toLowerCase()) dirs.push(sessionDir);
     if (profileRoot && /^ws_[a-z0-9]+$/i.test(wsId)) dirs.push(join(profileRoot, wsId));
     for (const dir of dirs) await rm(dir, { recursive: true, force: true, maxRetries: 0 }).catch(() => undefined);
