@@ -5,6 +5,9 @@
  * - 같은 파일을 hook과 감시기가 모두 잡으면 hook 쪽만 보낸다(API.md §4.3). 감시 이벤트는 700ms 기다렸다가 보낸다.
  * - 폴더 생성·변경은 이벤트로 만들지 않는다. 워크스페이스 다운로드 폴더(기본 자료/)도 감시하지 않는다
  *   (개인이 받은 파일 이름이 팀 이벤트로 나가지 않게, FR-18).
+ * - 감시 방식(backend)은 운영체제별로 정해 준다. 정하지 않으면 @parcel/watcher가 먼저 `watchman` 명령을 셸로 찾아보는데,
+ *   Windows에서는 cmd가 "'watchman'은(는) 내부 또는 외부 명령…이 아닙니다"를 앱 출력에 남기고, 현재 폴더에 있는
+ *   watchman.cmd·.bat도 찾아 실행할 수 있다. watchman이 설치된 PC에서는 다른 감시 방식으로 바뀌기도 한다.
  */
 import watcher, { type AsyncSubscription } from '@parcel/watcher';
 import { readFileSync, statSync } from 'node:fs';
@@ -12,6 +15,14 @@ import { join } from 'node:path';
 import type { FileChange } from '../shared/bridge';
 import { emit } from './events';
 import { EXCLUDED_DIRS, NESTED_EXCLUDED_RE, classify, toRelative } from './rules';
+
+/** 운영체제별 감시 방식. 목록에 없는 운영체제는 @parcel/watcher 기본값을 쓴다. */
+export function watcherBackend(platform: NodeJS.Platform = process.platform): 'windows' | 'fs-events' | 'inotify' | undefined {
+  if (platform === 'win32') return 'windows';
+  if (platform === 'darwin') return 'fs-events';
+  if (platform === 'linux') return 'inotify';
+  return undefined;
+}
 
 const HOOK_WINDOW_MS = 1000;
 const WATCH_DELAY_MS = 700;
@@ -106,7 +117,7 @@ export class ProjectWatcher {
             );
           }
         },
-        { ignore: [...EXCLUDED_DIRS, NESTED_EXCLUDED_RE, ...(dl ? [dl] : [])] },
+        { ignore: [...EXCLUDED_DIRS, NESTED_EXCLUDED_RE, ...(dl ? [dl] : [])], backend: watcherBackend() },
       );
     } finally {
       w.starting = false;

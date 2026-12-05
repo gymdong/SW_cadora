@@ -8,7 +8,7 @@ const mock = vi.hoisted(() => {
 });
 vi.mock('@parcel/watcher', () => ({ default: { subscribe: mock.subscribe } }));
 
-const { ProjectWatcher } = await import('./watcher');
+const { ProjectWatcher, watcherBackend } = await import('./watcher');
 
 describe('파일 변경 감시', () => {
   it('구독을 기다리는 사이 워크스페이스를 지우면, 늦게 끝난 구독도 바로 푼다', async () => {
@@ -32,5 +32,21 @@ describe('파일 변경 감시', () => {
     await Promise.all([a, b]);
     await w.unwatch('ws2');
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('감시 방식을 운영체제별로 정해서 넘긴다(watchman을 셸로 찾아보지 않게)', async () => {
+    expect(watcherBackend('win32')).toBe('windows');
+    expect(watcherBackend('darwin')).toBe('fs-events');
+    expect(watcherBackend('linux')).toBe('inotify');
+    expect(watcherBackend('aix')).toBeUndefined();
+    mock.subscribe.mockClear();
+    const w = new ProjectWatcher();
+    const started = w.watch('ws3', 'C:\\ws3');
+    const opts = (mock.subscribe.mock.calls[0] as unknown[] | undefined)?.[2] as { backend?: string } | undefined;
+    expect(opts?.backend).toBe(watcherBackend());
+    expect(opts?.backend).toBeDefined();
+    mock.state.resolvers.shift()!({ unsubscribe: async () => {} });
+    await started;
+    await w.unwatch('ws3');
   });
 });
