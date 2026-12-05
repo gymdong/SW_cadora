@@ -201,14 +201,17 @@ function measureTermSize(): { cols: number; rows: number } | null {
   return { cols: Math.min(500, Math.max(2, d.cols)), rows: Math.min(300, Math.max(1, d.rows)) };
 }
 
-/** 터미널 자리 크기가 바뀌었으면 main에 알린다. 터미널을 열기 전에는 이것을 기다려 새 터미널이 화면 크기로 뜨게 한다. */
-async function syncTermSize(): Promise<void> {
+/**
+ * 터미널 자리 크기를 main에 알린다. 배치(layout) 때는 바뀌었을 때만 보낸다.
+ * 터미널을 열기 직전에는 늘 보내고(force) 기다려서, 새 터미널이 이 크기로 뜨게 한다.
+ */
+async function syncTermSize(force = false): Promise<void> {
   if (!api) return;
   const d = measureTermSize();
   if (!d) return;
   termSize = d;
   const key = `${d.cols}x${d.rows}`;
-  if (key === sentTermSize) return;
+  if (key === sentTermSize && !force) return;
   sentTermSize = key;
   await api.terminal.setSize(d.cols, d.rows).catch(() => {
     sentTermSize = '';
@@ -618,7 +621,7 @@ const real = {
         if (ws && ws.state !== 'sleep') await api.workspace.activate(wsId);
         if (!state.loaded[wsId]) await loadWorkspace(wsId);
         if (!(state.terminals[wsId] ?? []).length && ws && ws.state !== 'sleep') {
-          await syncTermSize();
+          await syncTermSize(true);
           const t = await api.terminal.open(wsId);
           state.activeTerm[wsId] = t.termId;
         }
@@ -655,7 +658,7 @@ const real = {
   openDownloadPage: (app: ExternalApp) => api && guard(api.apps.openDownloadPage(app)),
   async newTerminal(wsId: string) {
     if (!api) return;
-    await syncTermSize();
+    await syncTermSize(true);
     const t = await guard(api.terminal.open(wsId));
     if (t) state.activeTerm[wsId] = t.termId;
     changed();
@@ -667,7 +670,7 @@ const real = {
   closeTerminal: (termId: string) => api && guard(api.terminal.close(termId)),
   async startAgent(wsId: string, taskTitle: string) {
     if (!api) return;
-    await syncTermSize();
+    await syncTermSize(true);
     const run = await guard(api.agents.start(wsId, { tool: 'claude', taskTitle }));
     if (run) {
       state.activeTerm[wsId] = run.termId;
