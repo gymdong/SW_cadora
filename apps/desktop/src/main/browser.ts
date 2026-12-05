@@ -466,6 +466,9 @@ export class BrowserManager {
   /**
    * 워크스페이스 삭제: 웹 뷰·팝업을 닫고 이 세션의 저장소·캐시를 지운 뒤, 디스크의 세션 폴더와 Edge 프로필 폴더도 지운다.
    * 폴더는 잠겨 있으면(Edge가 아직 켜져 있는 등) 남을 수 있다. 워크스페이스 ID는 다시 쓰지 않으므로 남아도 섞이지 않는다.
+   * 지우기는 다시 시도하지 않는다. Electron은 세션을 앱이 끝날 때까지 열어 두어서 세션 폴더의 쿠키·저장소 파일은 늘 잠겨 있고,
+   * Windows에서 rm(maxRetries)은 잠긴 파일 하나에도 약 4초를 기다린 뒤 실패했다(0.4.3까지 워크스페이스 삭제가 약 5초 걸린 원인).
+   * 남은 폴더는 기록해 두었다가 다음 앱 시작 때 지운다(removeLeftoverBrowserData).
    */
   async dispose(wsId: string, partition: string, profileRoot?: string): Promise<void> {
     const s = this.ws.get(wsId);
@@ -483,7 +486,7 @@ export class BrowserManager {
     const sessionDir = ses.storagePath;
     if (sessionDir && basename(dirname(sessionDir)).toLowerCase() === 'partitions' && basename(sessionDir).toLowerCase() === wsId.toLowerCase()) dirs.push(sessionDir);
     if (profileRoot && /^ws_[a-z0-9]+$/i.test(wsId)) dirs.push(join(profileRoot, wsId));
-    for (const dir of dirs) await rm(dir, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
+    for (const dir of dirs) await rm(dir, { recursive: true, force: true, maxRetries: 0 }).catch(() => undefined);
     // 세션이 열려 있는 동안에는 쿠키·저장소 파일이 잠겨 일부가 남는다. 다음 앱 시작 때 마저 지운다.
     if (this.cleanupFile && dirs.some((d) => existsSync(d)) && WS_ID.test(wsId)) {
       try {
