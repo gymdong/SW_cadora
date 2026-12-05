@@ -10,6 +10,7 @@ export function BrowserPanel({ wsId, notice, onError }: { wsId: string; notice?:
   const refresh = useCallback(async () => {
     if (!api) return;
     const result = await api.listTabs(wsId); setTabs(result);
+    setSelected(current => [...result.shared, ...result.private].some(tab => tab.id === current) ? current : (result.shared[0] ?? result.private[0])?.id);
   }, [api, wsId]);
   useEffect(() => {
     if (api) void api.listTabs(wsId).then(result => { setTabs(result); setSelected((result.shared[0] ?? result.private[0])?.id); }).catch(() => onError('탭 목록을 불러오지 못했습니다.'));
