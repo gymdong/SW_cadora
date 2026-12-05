@@ -19,6 +19,8 @@ void app.whenReady().then(async () => {
   const manager = new BrowserManager(() => win, () => store.list(), (id, tabs) => store.update(id, { settings: { privateTabs: tabs } }));
   if (child) {
     const workspaces = await store.list();
+    const team = await store.findTeam('team-restart');
+    if (!team || team.kind !== 'team' || team.settings.localPath !== dir || team.id === team.remoteId) throw new Error('team restart mismatch');
     const restored = await manager.listTabs(workspaces[1].id);
     if (restored.private.length !== 1 || restored.private[0].url !== 'https://example.invalid/') throw new Error('tab restart mismatch');
     await manager.closeTab(workspaces[1].id, restored.private[0].id);
@@ -61,6 +63,7 @@ void app.whenReady().then(async () => {
     check();
   })`);
   if (!uiNotice) throw new Error('background notice mismatch');
+  await store.linkTeam({ remoteId: 'team-restart', name: 'Team', type: 'CUSTOM', localPath: dir });
   manager.dispose(); win.destroy();
   const restart = spawnSync(process.execPath, [__filename], { env: { ...process.env, CADORA_SMOKE_PROFILE: dir, CADORA_SMOKE_RESTART: '1' }, encoding: 'utf8', timeout: 30000 });
   if (restart.status !== 0) throw new Error(`restart failed: ${restart.stderr}`);

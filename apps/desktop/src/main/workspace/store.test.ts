@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WorkspaceStore } from './store';
 
@@ -9,6 +9,34 @@ afterEach(async () => { await Promise.all(dirs.splice(0).map(d => rm(d, { recurs
 async function setup() { const dir = await mkdtemp(join(tmpdir(), 'cadora-test-')); dirs.push(dir); return join(dir, 'workspaces.json'); }
 const input = { name: 'A', type: 'CUSTOM', settings: { localPath: 'C:\\work', downloadDir: 'C:\\work\\자료', partition: '', privateTabs: [], env: [], aiScope: { tabs: false, files: false, terminal: false } } };
 describe('WorkspaceStore', () => {
+  it('links and finds a team once across concurrent calls and restart without replacing its private layer', async () => {
+    const file = await setup(); const localPath = dirname(file); const store = new WorkspaceStore(file);
+    const personal = await store.create(input);
+    const team = { remoteId: 'team_cuid', name: ' Team ', type: 'DEV_TEAM', localPath };
+    const [a, b] = await Promise.all([store.linkTeam(team), store.linkTeam(team)]);
+    expect(a).toEqual(b); expect(a.id).not.toBe(a.remoteId); expect(a.kind).toBe('team');
+    expect(a.settings).toEqual({ localPath, downloadDir: join(localPath, '자료'), partition: `persist:ws_${a.id}`, privateTabs: [], env: [], aiScope: { tabs: false, files: false, terminal: false } });
+    const privateTabs = [{ id: 'private', title: 'private title', url: 'https://example.com/' }];
+    await store.update(a.id, { settings: { privateTabs } });
+    const reopened = new WorkspaceStore(file);
+    expect((await reopened.findTeam(team.remoteId))?.settings.privateTabs).toEqual(privateTabs);
+    expect((await reopened.linkTeam({ ...team, name: 'Other', localPath: join(localPath, 'missing') })).settings.privateTabs).toEqual(privateTabs);
+    expect((await reopened.list()).map(ws => ws.id)).toEqual([personal.id, a.id]);
+    expect(await reopened.findTeam('missing')).toBeUndefined();
+  });
+  it('rejects invalid paths, remote ids and unrecognized private or credential fields without persisting', async () => {
+    const file = await setup(); const dir = dirname(file); const store = new WorkspaceStore(file);
+    const team = { remoteId: 'team', name: 'Team', type: 'CUSTOM', localPath: dir };
+    await writeFile(join(dir, 'regular-file'), 'data');
+    for (const invalid of [
+      { ...team, localPath: 'relative' }, { ...team, localPath: ' ' }, { ...team, localPath: `${dir}\0bad` },
+      { ...team, localPath: join(dir, 'regular-file') }, { ...team, localPath: join(dir, 'missing') },
+      { ...team, remoteId: ' ' }, { ...team, remoteId: 'team\nsecret' }, { ...team, token: 'secret' },
+      { ...team, privateTabs: [{ id: 'x', title: 'private', url: 'https://example.com' }] },
+    ]) await expect(store.linkTeam(invalid)).rejects.toThrow();
+    expect(await store.list()).toEqual([]);
+    expect(await readFile(file, 'utf8').then(() => true, () => false)).toBe(false);
+  });
   it('serializes creation, persists two workspaces and restores activation across instances', async () => {
     const file = await setup(); const store = new WorkspaceStore(file);
     const [a, b] = await Promise.all([store.create(input), store.create({ ...input, name: 'B' })]);

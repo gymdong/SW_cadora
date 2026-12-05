@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { z } from 'zod';
 import { sharedConfigSchema, workspaceNameSchema, type LocalWorkspace } from '@cadora/protocol';
 
@@ -22,6 +22,8 @@ const database = z.strictObject({ version: z.literal(1), workspaces: z.array(ite
 const createInput = z.strictObject({ name, type, settings });
 const patchInput = z.strictObject({ name: name.optional(), settings: settings.partial().optional() }).refine(v => v.name !== undefined || v.settings !== undefined);
 const idInput = z.string().uuid();
+const remoteIdInput = z.string().min(1).max(256).refine(value => value.trim() === value && [...value].every(char => { const code = char.codePointAt(0)!; return code >= 32 && code !== 127; }));
+const teamInput = z.strictObject({ remoteId: remoteIdInput, name, type, localPath: z.string().min(1).refine(value => value.trim().length > 0 && !value.includes('\0') && isAbsolute(value)) });
 
 export class WorkspaceStore {
   private queue: Promise<unknown> = Promise.resolve();
@@ -41,6 +43,23 @@ export class WorkspaceStore {
     const next = this.queue.then(fn); this.queue = next.catch(() => undefined); return next;
   }
   list(): Promise<LocalWorkspace[]> { return this.run(() => this.read()); }
+  /** Main-process boundary for #49 after the server has accepted the invitation. */
+  findTeam(rawRemoteId: unknown): Promise<LocalWorkspace | undefined> { return this.run(async () => {
+    const remoteId = remoteIdInput.parse(rawRemoteId);
+    return (await this.read()).find(ws => ws.kind === 'team' && ws.remoteId === remoteId);
+  }); }
+  linkTeam(input: unknown): Promise<LocalWorkspace> { return this.run(async () => {
+    const data = teamInput.parse(input); const all = await this.read();
+    const existing = all.find(ws => ws.kind === 'team' && ws.remoteId === data.remoteId);
+    if (existing) return existing;
+    const localPath = normalize(data.localPath);
+    if (!(await stat(localPath)).isDirectory()) throw new Error('invalid_path');
+    const id = randomUUID();
+    const ws: LocalWorkspace = { id, kind: 'team', remoteId: data.remoteId, name: data.name, type: data.type,
+      state: all.some(w => w.state === 'active') ? 'background' : 'active',
+      settings: { localPath, downloadDir: join(localPath, '자료'), partition: `persist:ws_${id}`, privateTabs: [], env: [], aiScope: { tabs: false, files: false, terminal: false } } };
+    all.push(ws); await this.save(all); return ws;
+  }); }
   create(input: unknown): Promise<LocalWorkspace> { return this.run(async () => {
     const data = createInput.parse(input); const all = await this.read(); const id = randomUUID();
     const ws: LocalWorkspace = { id, kind: 'personal', name: data.name, type: data.type, state: all.some(w => w.state === 'active') ? 'background' : 'active', settings: { ...data.settings, partition: `persist:ws_${id}` } };
