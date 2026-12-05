@@ -48,6 +48,8 @@ export interface TabInfo {
   canGoForward: boolean;
   /** 웹페이지 확대 비율(1 = 100%). */
   zoom: number;
+  /** 페이지를 열지 못했을 때(없는 주소·꺼진 서버·인증서 오류 등): Chromium 오류 번호·이름과 안내 문구. 열리면 null. */
+  error: { code: number; name: string; message: string } | null;
 }
 
 /** 바로 열 수 있는 외부 앱. 실행 파일 경로·인자는 main이 정하고 화면에는 보내지 않는다. */

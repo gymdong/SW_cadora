@@ -4,14 +4,18 @@
  * - 웹 뷰에는 preload를 넣지 않는다 → 웹 페이지는 window.cadora에 접근할 수 없다.
  * - 다운로드는 그 워크스페이스의 다운로드 폴더로 보낸다(같은 이름이면 번호를 붙인다).
  * - 권한 요청(카메라·위치·알림 등)은 기본 거부한다.
+ * - 페이지를 열지 못하면(없는 주소·꺼진 서버·인증서 오류) 웹 뷰를 숨기고, 그 자리에 화면이 안내를 그린다(TabInfo.error).
+ *   웹 뷰는 HTML 위에 그려지므로 숨겨야 안내가 보인다. 다른 페이지가 열리면 안내를 지운다.
+ * - 팝업 창은 앱 창 가운데에 두고, 열린 팝업 수만큼 비켜 띄운다(전에는 화면 가운데에 정확히 겹쳐 떴다).
  */
-import { BrowserWindow, WebContentsView, session, shell, type Session, type WebContents } from 'electron';
+import { BrowserWindow, WebContentsView, screen, session, shell, type Session, type WebContents } from 'electron';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { DownloadDone, Rect, TabInfo } from '../shared/bridge';
 import { launchEnv } from './apps';
+import { loadErrorMessage, popupBounds } from './browser-ui';
 import { browserShortcut, nextZoom, type ZoomDir } from './browser-keys';
 import { DownloadPaths, sanitizeFileName } from './download-path';
 import { emit } from './events';
@@ -24,6 +28,8 @@ interface Tab {
   url: string;
   title: string;
   view: WebContentsView | null;
+  /** 이 탭이 열지 못한 페이지(Chromium 오류 번호·이름·주소). 다른 페이지가 열리면 null. */
+  error: { code: number; name: string; url: string } | null;
 }
 
 interface WsBrowser {
@@ -37,6 +43,15 @@ const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen'])
 export const MAX_POPUPS_PER_WORKSPACE = 5;
 
 const WS_ID = /^ws_[a-f0-9]{12}$/;
+
+/** 탭 제목용 호스트 이름(열지 못한 페이지). 주소가 이상하면 빈 문자열. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return '';
+  }
+}
 /** 지우지 못한(앱이 켜져 있는 동안 잠겨 있던) 세션·프로필 폴더의 워크스페이스 ID 목록. 다음 앱 시작 때 지운다. */
 export const BROWSER_CLEANUP_FILE = 'browser-cleanup.json';
 
@@ -83,7 +98,7 @@ export class BrowserManager {
     let s = this.ws.get(wsId);
     if (!s) {
       const w = this.workspaces.get(wsId);
-      s = { tabs: w.tabs.map((t) => ({ ...t, view: null })), activeTabId: w.activeTabId };
+      s = { tabs: w.tabs.map((t) => ({ ...t, view: null, error: null })), activeTabId: w.activeTabId };
       if (s.activeTabId && !s.tabs.some((t) => t.id === s!.activeTabId)) s.activeTabId = s.tabs[0]?.id ?? null;
       this.ws.set(wsId, s);
     }
@@ -119,14 +134,18 @@ export class BrowserManager {
   private info(t: Tab): TabInfo {
     const wc = t.view?.webContents;
     const live = wc && !wc.isDestroyed();
+    // 오류 화면의 내부 주소(chrome-error://) 대신 열려던 주소를 보여 주고 저장한다(앱을 다시 켜면 그 주소를 다시 연다).
+    const current = live ? wc.getURL() : '';
+    const url = t.error?.url || (current.startsWith('chrome-error:') ? '' : current) || t.url;
     return {
       id: t.id,
-      title: (live ? wc.getTitle() : '') || t.title || t.url,
-      url: (live ? wc.getURL() : '') || t.url,
+      title: (t.error ? hostOf(t.error.url) : '') || (live ? wc.getTitle() : '') || t.title || t.url,
+      url,
       loading: live ? wc.isLoading() : false,
       canGoBack: live ? wc.navigationHistory.canGoBack() : false,
       canGoForward: live ? wc.navigationHistory.canGoForward() : false,
       zoom: live ? Math.round(wc.getZoomFactor() * 100) / 100 : 1,
+      error: t.error ? { code: t.error.code, name: t.error.name, message: loadErrorMessage(t.error.code) } : null,
     };
   }
 
@@ -167,13 +186,14 @@ export class BrowserManager {
   private popupHandler(wsId: string, partition: string): (d: { url: string }) => Electron.WindowOpenHandlerResponse {
     return ({ url }) => {
       if (!(isExternalHttpUrl(url) || url === 'about:blank')) return { action: 'deny' };
-      if ((this.popups.get(wsId)?.size ?? 0) >= MAX_POPUPS_PER_WORKSPACE || this.win.isDestroyed()) return { action: 'deny' };
+      const open = this.popups.get(wsId)?.size ?? 0;
+      if (open >= MAX_POPUPS_PER_WORKSPACE || this.win.isDestroyed()) return { action: 'deny' };
+      const parent = this.win.getBounds();
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
           parent: this.win,
-          width: 520,
-          height: 720,
+          ...popupBounds(parent, screen.getDisplayMatching(parent).workArea, open),
           autoHideMenuBar: true,
           webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false },
         },
@@ -242,8 +262,23 @@ export class BrowserManager {
     // Ctrl + 마우스 휠: Electron은 요청만 알려 주므로 직접 확대한다.
     wc.on('zoom-changed', (_event, dir) => this.applyZoom(wsId, wc, dir === 'in' ? 'in' : 'out'));
     const update = () => this.publish(wsId);
+    // 페이지를 열지 못함: 웹 뷰를 숨기고 안내를 보여 준다. -3(ERR_ABORTED)은 다른 주소로 바뀌었거나
+    // 다운로드로 넘어간 것이라 오류가 아니다. 프레임 안(광고 등)의 실패는 무시한다.
+    wc.on('did-fail-load', (_event, code, name, url, isMainFrame) => {
+      if (!isMainFrame || code === -3) return;
+      tab.error = { code, name: name || `오류 ${code}`, url: url || tab.url };
+      this.layout();
+      this.publish(wsId);
+    });
+    // 다른 페이지(또는 다시 시도한 페이지)가 열리면 안내를 지우고 웹 뷰를 다시 보인다. 오류 화면은 did-navigate가 오지 않는다.
+    wc.on('did-navigate', () => {
+      if (tab.error) {
+        tab.error = null;
+        this.layout();
+      }
+      update();
+    });
     wc.on('page-title-updated', update);
-    wc.on('did-navigate', update);
     wc.on('did-navigate-in-page', update);
     wc.on('did-start-loading', update);
     wc.on('did-stop-loading', update);
@@ -258,6 +293,7 @@ export class BrowserManager {
     const info = this.info(tab);
     tab.url = info.url;
     tab.title = info.title;
+    tab.error = null; // 다시 열 때(깨우기) 새로 연다
     try {
       this.win.contentView.removeChildView(tab.view);
     } catch {
@@ -277,7 +313,7 @@ export class BrowserManager {
     if (!isExternalHttpUrl(url)) throw new Error('http·https 주소만 열 수 있어요.');
     const s = this.state(wsId);
     if (s.tabs.length >= 30) throw new Error('탭은 워크스페이스마다 30개까지 열 수 있어요.');
-    const tab: Tab = { id: newId('tab'), url, title: url, view: null };
+    const tab: Tab = { id: newId('tab'), url, title: url, view: null, error: null };
     s.tabs.push(tab);
     s.activeTabId = tab.id;
     if (this.workspaces.get(wsId).state !== 'sleep') tab.view = this.createView(wsId, tab);
@@ -353,11 +389,13 @@ export class BrowserManager {
     const target = this.shown;
     for (const [wsId, s] of this.ws) {
       for (const t of s.tabs) {
-        const visible = !!target && target.wsId === wsId && s.activeTabId === t.id;
-        if (visible && !t.view && this.workspaces.has(wsId) && this.workspaces.get(wsId).state !== 'sleep') {
+        const active = !!target && target.wsId === wsId && s.activeTabId === t.id;
+        if (active && !t.view && this.workspaces.has(wsId) && this.workspaces.get(wsId).state !== 'sleep') {
           t.view = this.createView(wsId, t);
         }
         if (!t.view) continue;
+        // 열지 못한 페이지는 웹 뷰를 숨긴다: 그 자리에 화면이 그린 안내가 보인다.
+        const visible = active && !t.error;
         if (visible && target) {
           t.view.setBounds({
             x: Math.round(target.bounds.x),

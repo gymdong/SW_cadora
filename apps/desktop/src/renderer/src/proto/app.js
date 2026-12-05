@@ -917,8 +917,13 @@
         <button class="btn sm" data-act="real-tab-new" title="새 탭">${ico('plus', 13)}새 탭</button>
         ${focus ? '' : `<button class="btn sm" data-act="real-ext" ${cur ? '' : 'disabled'} title="로그인이 막히는 서비스는 이 워크스페이스 전용 Edge 프로필로 열어요">Edge 프로필로</button>`}
         <button class="btn sm ${focus ? 'primary' : ''}" data-act="real-web-focus" data-real-focus-btn title="${focus ? '원래 화면으로 (F11)' : '웹페이지만 크게 보기 (F11)'}">${ico(focus ? 'shrink' : 'expand', 13)}${focus ? '원래대로' : '크게 보기'}</button></div>`;
+    // 페이지를 열지 못하면 main이 웹 뷰를 숨기고, 그 자리(data-real-slot="page")에 이 안내가 보인다.
+    const err = cur && cur.error;
+    const errHTML = err ? `<div class="blank rerr">${ico('x', 26)}<b>페이지를 열지 못했어요</b><span>${esc(err.message)}</span>
+        <code title="${esc(cur.url)}">${esc(err.name)} · ${esc(cur.url)}</code>
+        <button class="btn primary" data-act="real-nav" data-a="reload" ${cur.loading ? 'disabled' : ''}>${cur.loading ? '여는 중…' : '다시 시도'}</button></div>` : '';
     const page = T.tabs.length
-      ? '<div class="rpage" data-real-slot="page"></div>'
+      ? `<div class="rpage" data-real-slot="page">${errHTML}</div>`
       : `<div class="rpage"><div class="blank">${ico('lock', 26)}<b>이 워크스페이스 전용 브라우저</b><span>여기서 로그인해도 다른 워크스페이스에는 영향이 없어요. 위 주소창에 주소를 넣어 보세요.</span></div></div>`;
     const terms = RS.terminals[w.id] || [];
     const activeTerm = RS.activeTerm[w.id];
@@ -2112,6 +2117,16 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
       if (fn) { fn(t.dataset, t, e); changed = true; }
     }
     if (changed) render();
+  });
+
+  // 주소창: 다른 곳에 있다가 처음 누르면 주소 전체를 고른다(브라우저처럼 바로 새 주소를 입력할 수 있게).
+  // 이미 주소창에 있으면 보통대로 누른 자리에 커서를 둔다. 다시 그릴 때는 render()가 선택 범위를 되돌린다.
+  document.addEventListener('mousedown', e => {
+    const t = e.target;
+    if (e.button !== 0 || !(t instanceof HTMLInputElement) || !t.id.startsWith('real-addr-') || document.activeElement === t) return;
+    e.preventDefault();
+    t.focus();
+    t.select();
   });
 
   document.addEventListener('compositionstart', () => { composing = true; }, true);
