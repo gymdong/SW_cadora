@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TabInfo } from '@cadora/protocol';
 
-export function BrowserPanel({ wsId, onError }: { wsId: string; onError: (message: string) => void }) {
+export function BrowserPanel({ wsId, notice, onError }: { wsId: string; notice?: string; onError: (message: string) => void }) {
   const api = window.cadora.browser;
   const [tabs, setTabs] = useState<{ shared: TabInfo[]; private: TabInfo[] }>({ shared: [], private: [] });
   const [selected, setSelected] = useState<string>();
   const [url, setUrl] = useState('https://');
-  const [notice, setNotice] = useState('');
   const area = useRef<HTMLDivElement>(null);
   const refresh = useCallback(async () => {
     if (!api) return;
@@ -16,9 +15,10 @@ export function BrowserPanel({ wsId, onError }: { wsId: string; onError: (messag
     if (api) void api.listTabs(wsId).then(result => { setTabs(result); setSelected((result.shared[0] ?? result.private[0])?.id); }).catch(() => onError('탭 목록을 불러오지 못했습니다.'));
   }, [api, wsId, onError]);
   useEffect(() => {
-    const on = window.cadora.on;
-    return on?.('download:done', data => { if (data.wsId === wsId) setNotice(`${data.fileName}: ${data.savedTo}`); });
-  }, [wsId]);
+    return window.cadora.on?.('browser:tabsChanged', data => {
+      if (data.wsId === wsId) void refresh().catch(() => onError('탭 목록을 불러오지 못했습니다.'));
+    });
+  }, [wsId, refresh, onError]);
   useEffect(() => {
     const element = area.current;
     if (!api || !element || !selected) return;

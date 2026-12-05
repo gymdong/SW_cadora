@@ -9,6 +9,7 @@ export function App() {
   const [type, setType] = useState<WorkspaceType>('CUSTOM');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [downloads, setDownloads] = useState<Record<string, string>>({});
   const api = window.cadora.workspace;
   const browserError = useCallback((message: string) => setError(message), []);
   async function refresh() { if (!api) throw new Error('워크스페이스 기능을 사용할 수 없습니다.'); setItems(await api.list()); }
@@ -20,6 +21,9 @@ export function App() {
     const label = workspace ? `워크스페이스 ${workspace.name}의 ` : '워크스페이스의 ';
     setError(label + (operation === 'save_tabs' ? '탭 변경을 저장하지 못했습니다. 재시작 후 이전 탭이 복원될 수 있습니다.' : '다운로드를 완료하지 못했습니다. 다운로드 폴더와 연결을 확인해 주세요.'));
   }), [items]);
+  useEffect(() => window.cadora.on?.('download:done', ({ wsId, fileName, savedTo }) => {
+    setDownloads(previous => ({ ...previous, [wsId]: `${fileName}: ${savedTo}` }));
+  }), []);
   async function run(action: () => Promise<unknown>) {
     setBusy(true); setError('');
     try { await action(); await refresh(); } catch (e) { setError(typeof e === 'object' && e !== null && 'message' in e && typeof e.message === 'string' ? e.message : '요청을 처리하지 못했습니다.'); }
@@ -41,6 +45,6 @@ export function App() {
       <button disabled={busy} onClick={() => { const next = window.prompt('새 이름', ws.name); if (next !== null) void run(() => api!.update(ws.id, { name: next })); }}>이름 수정</button>{' '}
       <button disabled={busy} onClick={() => { if (window.confirm(`${ws.name}을 삭제할까요?`)) void run(() => api!.remove(ws.id)); }}>삭제</button>
     </li>)}</ul>}
-    {items.find(ws => ws.state === 'active') && <BrowserPanel key={items.find(ws => ws.state === 'active')!.id} wsId={items.find(ws => ws.state === 'active')!.id} onError={browserError} />}
+    {items.find(ws => ws.state === 'active') && <BrowserPanel key={items.find(ws => ws.state === 'active')!.id} wsId={items.find(ws => ws.state === 'active')!.id} notice={downloads[items.find(ws => ws.state === 'active')!.id]} onError={browserError} />}
   </main>;
 }

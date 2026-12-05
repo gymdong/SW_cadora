@@ -23,7 +23,7 @@ const bridge: CadoraBridge = {
     openDownloadFolder: (id) => browser('openDownloadFolder', id), openExternal: (id, url) => browser('openExternal', id, url),
   },
   on: (event, cb) => {
-    if (event !== 'download:done' && event !== 'browser:error') throw new Error('지원하지 않는 이벤트입니다.');
+    if (event !== 'download:done' && event !== 'browser:error' && event !== 'browser:tabsChanged') throw new Error('지원하지 않는 이벤트입니다.');
     const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => cb(payload as never);
     ipcRenderer.on(event, listener);
     return () => ipcRenderer.removeListener(event, listener);

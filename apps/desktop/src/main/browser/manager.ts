@@ -26,6 +26,8 @@ export class BrowserManager {
     if (win && !win.isDestroyed()) win.webContents.send('browser:error', { wsId, operation });
   }
   private persistAfterNavigation(tab: Tab): void {
+    const win = this.getWindow();
+    if (win && !win.isDestroyed()) win.webContents.send('browser:tabsChanged', { wsId: tab.workspaceId });
     void this.run(async () => { if (this.tabs.get(tab.id) === tab) await this.persist(tab.workspaceId); })
       .catch(() => this.notifyError(tab.workspaceId, 'save_tabs'));
   }
@@ -116,9 +118,11 @@ export class BrowserManager {
       return { shared: [], private: [...this.tabs.values()].filter(t => t.workspaceId === wsId).map(t => this.info(t)) }; });
   }
   async showView(wsId: string, tabId: string, bounds: Rect): Promise<void> {
+    return this.run(async () => {
     const ws = await this.workspace(wsId); const tab = this.tab(wsId, tabId); const win = this.getWindow();
     if (ws.state !== 'active' || !win || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isSafeInteger) || bounds.x < 0 || bounds.y < 0 || bounds.width < 0 || bounds.height < 0) throw new Error('invalid_input');
     this.hide(); win.contentView.addChildView(tab.view); tab.view.setBounds(bounds); this.visible = tab;
+    });
   }
   syncWorkspaces(workspaces: LocalWorkspace[]): void {
     const byId = new Map(workspaces.map(ws => [ws.id, ws]));

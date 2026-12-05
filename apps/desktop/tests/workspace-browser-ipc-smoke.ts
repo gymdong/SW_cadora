@@ -44,6 +44,23 @@ void app.whenReady().then(async () => {
   if (result.count !== 1 || !result.rejected || !result.blockedBackground || result.states.join(',') !== 'background,active') throw new Error('IPC result mismatch');
   store = new WorkspaceStore(join(dir, 'workspaces.json'));
   if ((await store.list()).map(w => w.state).join(',') !== 'background,active') throw new Error('storage reload mismatch');
+  const [a, b] = await store.list();
+  await store.activate(a.id); manager.syncWorkspaces(await store.list());
+  await win.loadFile(join(__dirname, '../renderer/index.html'));
+  await win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
+    const deadline = Date.now() + 5000;
+    const check = () => document.querySelectorAll('li').length === 2 ? resolve(true) : Date.now() > deadline ? reject(new Error('workspace UI timeout')) : setTimeout(check, 25);
+    check();
+  })`);
+  win.webContents.send('download:done', { wsId: b.id, fileName: 'background.txt', savedTo: 'test/background.txt' });
+  const uiNotice = await win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
+    const item = [...document.querySelectorAll('li')].find(element => element.querySelector('strong')?.textContent === 'B');
+    item.querySelector('button').click();
+    const deadline = Date.now() + 5000;
+    const check = () => document.body.textContent.includes('background.txt: test/background.txt') ? resolve(true) : Date.now() > deadline ? reject(new Error('background download notice missing')) : setTimeout(check, 25);
+    check();
+  })`);
+  if (!uiNotice) throw new Error('background notice mismatch');
   manager.dispose(); win.destroy();
   const restart = spawnSync(process.execPath, [__filename], { env: { ...process.env, CADORA_SMOKE_PROFILE: dir, CADORA_SMOKE_RESTART: '1' }, encoding: 'utf8', timeout: 30000 });
   if (restart.status !== 0) throw new Error(`restart failed: ${restart.stderr}`);
