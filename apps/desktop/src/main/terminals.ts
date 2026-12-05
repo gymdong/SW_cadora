@@ -162,7 +162,8 @@ export class TerminalManager {
   private size = { ...DEFAULT_SIZE };
 
   spawn(spec: SpawnSpec): TerminalInfo {
-    const proc = spawnPty(spec, this.size);
+    const size = { ...this.size };
+    const proc = spawnPty(spec, size);
     const info: TerminalInfo = {
       termId: newId('term'),
       wsId: spec.wsId,
@@ -170,6 +171,8 @@ export class TerminalManager {
       kind: spec.kind,
       runId: spec.runId,
       alive: true,
+      cols: size.cols,
+      rows: size.rows,
     };
     const term: Term = { info, proc, backlog: new Backlog(), pending: '', flushTimer: null, onExit: spec.onExit };
     this.terms.set(info.termId, term);
@@ -220,7 +223,11 @@ export class TerminalManager {
 
   resize(termId: string, cols: number, rows: number): void {
     const t = this.terms.get(termId);
-    if (t) this.size = { cols, rows };
+    if (t) {
+      this.size = { cols, rows };
+      t.info.cols = cols;
+      t.info.rows = rows;
+    }
     if (t && t.info.alive) {
       try {
         t.proc.resize(cols, rows);

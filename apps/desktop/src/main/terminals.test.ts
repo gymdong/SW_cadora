@@ -176,10 +176,14 @@ describe('터미널 관리', () => {
     m.setSize(132, 31);
     const a = m.spawn(spec('shell', 'wsF'));
     expect(mock.ptys.at(-1)!.opts).toMatchObject({ cols: 132, rows: 31 });
+    // 화면은 터미널 정보의 크기로 xterm을 시작한다.
+    expect(a).toMatchObject({ cols: 132, rows: 31 });
     // 떠 있는 터미널의 크기가 바뀌면 그 크기가 다음 터미널 크기다.
     m.resize(a.termId, 120, 30);
-    m.spawn(spec('agent', 'wsF'));
+    expect(m.get(a.termId)).toMatchObject({ cols: 120, rows: 30 });
+    const b = m.spawn(spec('agent', 'wsF'));
     expect(mock.ptys.at(-1)!.opts).toMatchObject({ cols: 120, rows: 30 });
+    expect(b).toMatchObject({ cols: 120, rows: 30 });
   });
 
   it('node-pty 내부 구조가 없으면(macOS·Linux·다른 버전) 네이티브 종료 알림을 기다리지 않는다', () => {

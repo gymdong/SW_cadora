@@ -99,6 +99,9 @@ export interface TerminalInfo {
   kind: 'shell' | 'agent';
   runId?: string;
   alive: boolean;
+  /** pty 크기(열·행). 띄운 크기이고 화면이 크기를 바꾸면 따라 바뀐다. 화면은 xterm을 이 크기로 시작한다. */
+  cols: number;
+  rows: number;
 }
 
 export interface RuntimeInfo {

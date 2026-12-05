@@ -136,11 +136,14 @@ const TERM_OPTIONS: ITerminalOptions = {
   theme: { background: '#14171b', foreground: '#d0d6de', cursor: '#2dd4bf', selectionBackground: '#2dd4bf55' },
 };
 
-function xtermFor(termId: string): XT {
+function xtermFor(termId: string, info?: TerminalInfo): XT {
   let x = xterms.get(termId);
   if (x) return x;
   // pty와 같은 크기로 시작한다. 화면에 붙기 전에 온 첫 출력(프롬프트)이 80열에 맞춰 꺾였다가 다시 펴지며 깨지지 않게.
-  const term = new Terminal({ ...TERM_OPTIONS, ...(termSize ?? {}) });
+  // 화면에 붙인 뒤 터미널 자리와 크기가 다르면 fit이 크기를 바꾸고 onResize로 pty도 맞춘다.
+  const t = info ?? Object.values(state.terminals).flat().find((i) => i.termId === termId);
+  const size = t && t.cols > 0 && t.rows > 0 ? { cols: t.cols, rows: t.rows } : termSize;
+  const term = new Terminal({ ...TERM_OPTIONS, ...(size ?? {}) });
   const fit = new FitAddon();
   term.loadAddon(fit);
   const el = document.createElement('div');
@@ -267,7 +270,7 @@ async function loadWorkspace(wsId: string): Promise<void> {
   state.downloads[wsId] = downloads;
   for (const t of terminals) {
     if (!xterms.has(t.termId)) {
-      const x = xtermFor(t.termId);
+      const x = xtermFor(t.termId, t);
       x.term.write(await api.terminal.backlog(t.termId));
     }
   }
