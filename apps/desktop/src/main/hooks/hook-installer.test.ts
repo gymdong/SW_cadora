@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -117,4 +118,38 @@ it('refuses an existing lock without modifying the lock or settings', async () =
   await rm(lock);
   const receipt = await installHooks(root, relay);
   await removeHooks(receipt);
+});
+
+it('recovers either side of an interrupted removal without changing user settings', async () => {
+  const root = await repo();
+  const receipt = await installHooks(root, relay);
+  const dir = join(root, '.claude');
+  const target = join(dir, 'settings.local.json');
+  const journalPath = join(dir, '.cadora-hooks.json');
+  const before = await readFile(target);
+  const journal = JSON.parse(await readFile(journalPath, 'utf8'));
+  await removeHooks(receipt);
+  const after = await readFile(target);
+  const hash = (value: Buffer) => createHash('sha256').update(value).digest('hex');
+  journal.removal = { before: hash(before), after: hash(after) };
+  await writeFile(journalPath, JSON.stringify(journal));
+  expect(await recoverHookInstall(root)).toBeNull();
+  expect(await readFile(target)).toEqual(after);
+  await writeFile(journalPath, JSON.stringify(journal));
+  await writeFile(target, before);
+  expect(await recoverHookInstall(root)).toEqual(receipt);
+  await removeHooks(receipt);
+  expect(await readFile(target)).toEqual(after);
+});
+
+it('preserves incomplete recovery records and settings instead of guessing', async () => {
+  const root = await repo();
+  const dir = join(root, '.claude'); await mkdir(dir);
+  const target = join(dir, 'settings.local.json');
+  const journal = join(dir, '.cadora-hooks.json');
+  await writeFile(target, '{"user":true}');
+  await writeFile(journal, '{');
+  await expect(recoverHookInstall(root)).rejects.toThrow();
+  expect(await readFile(target, 'utf8')).toBe('{"user":true}');
+  expect(await readFile(journal, 'utf8')).toBe('{');
 });

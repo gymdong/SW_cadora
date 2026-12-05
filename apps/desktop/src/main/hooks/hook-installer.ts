@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
+import { link, lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -10,7 +10,7 @@ const git = promisify(execFile);
 const settingsPath = '.claude/settings.local.json';
 type Settings = Record<string, unknown>;
 export type HookInstallReceipt = { root: string; relayPath: string; added: string[] };
-type InstallJournal = { version: 1; receipt: HookInstallReceipt; before: string; after: string };
+type InstallJournal = { version: 1; receipt: HookInstallReceipt; before: string; after: string; removal?: { before: string; after: string } };
 const journalName = '.cadora-hooks.json';
 const digest = (value: Buffer | null): string => value === null ? 'missing' : createHash('sha256').update(value).digest('hex');
 
@@ -21,6 +21,7 @@ async function readJournal(dir: string): Promise<InstallJournal | null> {
   if (!journal || typeof journal !== 'object' || Array.isArray(journal)) throw new Error('Invalid Hook journal');
   const value = journal as InstallJournal;
   if (value.version !== 1 || !value.receipt || value.receipt.root !== dirname(dir) || typeof value.receipt.relayPath !== 'string' || !Array.isArray(value.receipt.added) || !value.receipt.added.every((name) => typeof name === 'string') || typeof value.before !== 'string' || typeof value.after !== 'string') throw new Error('Invalid Hook journal');
+  if (value.removal && (typeof value.removal.before !== 'string' || typeof value.removal.after !== 'string')) throw new Error('Invalid Hook journal');
   return value;
 }
 
@@ -88,6 +89,20 @@ async function atomicWrite(path: string, before: Buffer | null, content: string)
   }
 }
 
+async function createJournal(dir: string, journal: InstallJournal): Promise<void> {
+  const temp = join(dir, `.cadora-${randomUUID()}.tmp`);
+  const file = await open(temp, 'wx', 0o600);
+  try {
+    await file.writeFile(JSON.stringify(journal));
+    await file.sync();
+    await file.close();
+    await link(temp, join(dir, journalName));
+  } finally {
+    await file.close().catch(() => {});
+    await rm(temp, { force: true });
+  }
+}
+
 /** The receipt identifies entries added by this install; keep it for removal. */
 export async function installHooks(root: string, relayPath: string): Promise<HookInstallReceipt> {
   return locked(root, async (dir) => {
@@ -118,8 +133,7 @@ export async function installHooks(root: string, relayPath: string): Promise<Hoo
     if (added.length) {
       const content = `${JSON.stringify(merged, null, 2)}\n`;
       const journal: InstallJournal = { version: 1, receipt, before: digest(before), after: digest(Buffer.from(content)) };
-      const handle = await open(join(dir, journalName), 'wx', 0o600);
-      try { await handle.writeFile(JSON.stringify(journal)); await handle.sync(); } finally { await handle.close(); }
+      await createJournal(dir, journal);
       await atomicWrite(target, before, content);
     }
     return receipt;
@@ -146,9 +160,17 @@ export async function removeHooks(receipt: HookInstallReceipt): Promise<void> {
       if (matches.length > 1) throw new Error('Ambiguous Hook entry');
       result[name] = entries.filter((entry) => JSON.stringify(entry) !== expected);
     }
-    await atomicWrite(target, before, `${JSON.stringify({ ...settings, hooks: result }, null, 2)}\n`);
+    const content = `${JSON.stringify({ ...settings, hooks: result }, null, 2)}\n`;
     const journal = await readJournal(dir);
-    if (journal && JSON.stringify(journal.receipt) === JSON.stringify(receipt)) await rm(join(dir, journalName));
+    if (journal) {
+      if (JSON.stringify(journal.receipt) !== JSON.stringify(receipt)) throw new Error('Hook receipt mismatch');
+      const path = join(dir, journalName);
+      const original = await regularFile(path);
+      if (!original) throw new Error('Hook journal missing');
+      await atomicWrite(path, original, JSON.stringify({ ...journal, removal: { before: digest(before), after: digest(Buffer.from(content)) } }));
+    }
+    await atomicWrite(target, before, content);
+    if (journal) await rm(join(dir, journalName));
   });
 }
 
@@ -158,6 +180,11 @@ export async function recoverHookInstall(root: string): Promise<HookInstallRecei
     const journal = await readJournal(dir);
     if (!journal) return null;
     const current = digest(await regularFile(join(dir, 'settings.local.json')));
+    if (journal.removal) {
+      if (current === journal.removal.after) { await rm(join(dir, journalName)); return null; }
+      if (current === journal.removal.before) return journal.receipt;
+      throw new Error('Hook recovery conflicts with changed settings');
+    }
     if (current === journal.after) return journal.receipt;
     if (current === journal.before) { await rm(join(dir, journalName)); return null; }
     throw new Error('Hook recovery conflicts with changed settings');
