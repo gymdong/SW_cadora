@@ -448,12 +448,14 @@ Content-Type: application/json
 
 | Hook | 꺼내는 것 | 버리는 것 | 만드는 이벤트 |
 |---|---|---|---|
-| `SessionStart` | — | session_id, transcript_path, cwd | `agent_status(working, source: hook)` |
-| `UserPromptSubmit` | 시각만 | **prompt 전체**, session_id, cwd | `agent_activity(user_input)` |
+| `SessionStart` | `source`(시작 이유) | session_id, transcript_path, cwd | `agent_status(idle, source: hook)`. `source`가 `compact`(대화 압축 뒤)면 만들지 않음 |
+| `UserPromptSubmit` | 시각만 | **prompt 전체**, session_id, cwd | `agent_activity(user_input)`, `agent_status(working, source: hook)` |
 | `PostToolUse` (Edit/Write/MultiEdit) | `tool_input.file_path` → `core.toRelative` → `core.classify` | old_string, new_string, content, tool_response | `file_change(source: hook:PostToolUse)` (제외·민감 파일이면 없음) |
 | `Notification` | 알림 종류 | 메시지 원문 | `agent_status(waiting)` |
 | `Stop` | — | — | `agent_status(done)` |
-| `SessionEnd` | — | — | `agent_run(status: exited)` |
+| `SessionEnd` | — | — | 없음 (`/clear`·`/resume`으로 세션만 바뀔 때도 온다) |
+
+실행 종료 `agent_run(status: exited)`는 SessionEnd가 아니라 에이전트 프로세스가 실제로 끝날 때 보낸다.
 
 같은 파일 변경을 hook과 chokidar가 모두 잡으면 1초 안의 같은 `relativePath`는 hook 쪽만 보낸다.
 
@@ -497,10 +499,10 @@ Herdr 서버의 로컬 소켓(Windows는 named pipe)에 줄 단위 JSON으로 �
 
 | Herdr | hook / 프로세스 | Cadora `agent_status` | 화면 문구 |
 |---|---|---|---|
-| `working` | SessionStart, PostToolUse | `working` | 작업 중 |
+| `working` | UserPromptSubmit, PostToolUse | `working` | 작업 중 |
 | `blocked` | Notification | `waiting` | 내 확인 필요 |
 | `done` | Stop | `done` | 완료 (아직 안 봄) |
-| `idle` | Stop 이후 확인함 | `idle` | 대기 |
+| `idle` | SessionStart(`compact` 제외), Stop 이후 확인함 | `idle` | 대기 |
 | `unknown` | 프로세스만 살아 있음 | `unknown` | 상태 모름 (관찰 수준: 프로세스) |
 
 ### 5.4 PtyRuntime
