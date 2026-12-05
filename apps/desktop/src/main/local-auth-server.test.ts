@@ -71,9 +71,13 @@ function client(base: string) {
   };
 }
 async function signIn(call: ReturnType<typeof client>) {
+  // 로그인 단계가 실패하면 그 자리에서 상태와 오류 본문을 보여 준다. 확인하지 않으면 토큰 없이 넘어가
+  // 뒤 단계에서 엉뚱한 400으로 실패한다(2026-12-05 Windows 전체 실행에서 한 번 그랬다).
   const dev = await call('POST', '/auth/github/device', {});
+  expect(dev.status, `device: ${JSON.stringify(dev.data)}`).toBe(200);
   gh.polls = 2;
   const done = await call('POST', '/auth/github/poll', { deviceCode: dev.data.deviceCode });
+  expect(done.status, `poll: ${JSON.stringify(done.data)}`).toBe(200);
   return done.data as { accessToken: string; refreshToken: string; needsSignup: boolean; user: { displayName: string } };
 }
 
