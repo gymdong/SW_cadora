@@ -10,12 +10,16 @@
     "node": ">=22.12"
   },
   "scripts": {
+    "postinstall": "node pty-postinstall.mjs",
     "dev": "npm run dev -w @cadora/desktop",
     "lint": "eslint .",
     "typecheck": "npm run typecheck --workspaces",
     "test": "vitest run",
     "build": "npm run build -w @cadora/desktop",
     "dist": "npm run dist -w @cadora/desktop"
+  },
+  "allowScripts": {
+    "node-pty@1.1.0": true
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
