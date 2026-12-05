@@ -108,11 +108,14 @@ const type = (c, sel, val) => c.evaluate(`(() => { const el = document.querySele
 const page = (c) => c.evaluate(`document.querySelector('[data-real-page]')?.getAttribute('data-real-page') || null`);
 const text = (c, sel) => c.evaluate(`document.querySelector(${q(sel)})?.textContent || null`);
 const simFree = (c) => c.evaluate(`(() => { const t = document.body.innerText; return ${q(SIM_WORDS)}.filter((w) => t.includes(w)); })()`);
+/** 닫은 앱들의 로그(토큰이 새지 않았는지 마지막에 한꺼번에 본다). */
+let closedLogs = '';
 async function closeApp(app, c) {
   await c?.evaluate(`window.close(), true`).catch(() => undefined);
   c?.close();
   const code = await Promise.race([new Promise((r) => app.once('exit', (x) => r(x))), sleep(10000).then(() => 'timeout')]);
   if (code === 'timeout') app.kill();
+  closedLogs += app.logs;
   return code;
 }
 const quietLogs = (c) => c.logs.filter((l) => !/Electron Security Warning|Autofill/.test(l));
@@ -185,7 +188,7 @@ try {
 }
 check('앱 정상 종료', (await closeApp(app, c)) !== 'timeout');
 
-// ── 2회차: 다시 켜면 로그인 유지(저장한 Client ID 사용) → 로그아웃 → 다시 로그인(가입 단계 없음) → 거부 → 로그인 없이 → 시연 화면 ──
+// ── 2회차: 다시 켜면 로그인 유지(저장한 Client ID 사용) → 로그아웃 → 다시 로그인(가입 단계 없음) → 거부 → 로그인 없이 → 다시 켜도 기억 → 시연 화면 ──
 app = launch({ clientId: false });
 c = null;
 try {
@@ -214,6 +217,11 @@ try {
 
   await click(c, '[data-act="real-skip-login"]');
   check('로그인 없이 쓰기 → 빈 작업공간(로그인 안 함)', (await waitFor(() => page(c).then((p) => p === 'welcome' && p))) === 'welcome' && (await text(c, '.me-label'))?.includes('로그인 안 함'));
+  // "로그인 없이"는 이 PC에 기억한다: 다시 켜도 로그인 화면 없이 바로 작업공간이다.
+  check('앱 정상 종료(로그인 없이 고른 뒤)', (await closeApp(app, c)) !== 'timeout');
+  app = launch({ clientId: false });
+  c = await connect(isApp);
+  check('다시 켜면 "로그인 없이"를 기억해 바로 작업공간(로그인 화면 없음)', (await waitFor(() => page(c).then((p) => p === 'welcome' && p), 15000)) === 'welcome' && (await text(c, '.me-label'))?.includes('로그인 안 함'), await page(c));
   await click(c, '[data-act="menu"][data-m="real-account"]');
   await click(c, '[data-act="real-sim-on"]');
   check('계정 메뉴에서만 시연 화면을 열 수 있음', await waitFor(() => c.evaluate(`!!document.querySelector('[data-real-sim]') && document.body.innerText.includes('캡스톤')`)));
@@ -226,8 +234,19 @@ try {
   check('실행 중 예외(2회차)', false, String(e?.stack || e).slice(0, 600));
 }
 await closeApp(app, c);
+
+// ── 3회차: 앱 안에서 로그인을 누르면 기억을 지운다 → 다시 켜면 로그인 화면 ──
+app = launch({ clientId: false });
+c = null;
+try {
+  c = await connect(isApp);
+  check('앱 안에서 로그인을 누른 뒤 다시 켜면 로그인 화면', (await waitFor(() => page(c).then((p) => p === 'auth' && p), 15000)) === 'auth', await page(c));
+} catch (e) {
+  check('실행 중 예외(3회차)', false, String(e?.stack || e).slice(0, 600));
+}
+await closeApp(app, c);
 fakeGithub.close();
 
 const leaks = ['gho_', 'dc_', 'e2e_secret_device_code', 'WDJB-MJHT'];
-check('앱 로그에 토큰·기기 코드·사용자 코드 없음', !leaks.some((s) => app.logs.includes(s)), leaks.filter((s) => app.logs.includes(s)));
+check('앱 로그에 토큰·기기 코드·사용자 코드 없음', !leaks.some((s) => closedLogs.includes(s)), leaks.filter((s) => closedLogs.includes(s)));
 console.log(JSON.stringify({ passed: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results }, null, 1));

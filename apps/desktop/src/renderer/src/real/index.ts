@@ -34,7 +34,10 @@ export interface AuthView {
   pending: LoginStart | null;
   message: string | null;
   busy: boolean;
-  /** "로그인 없이 이 PC 기능만 쓰기"를 골랐는지(앱을 다시 켜면 로그인 화면부터 보여 준다). */
+  /**
+   * "로그인 없이 이 PC 기능만 쓰기"를 골랐는지. 이 PC에 기억해서 다시 켜도 로그인 화면 없이 바로 작업공간으로 간다.
+   * 로그인하거나 앱 안에서 로그인을 누르면 지운다. 저장된 로그인이 있으면 그쪽이 먼저다.
+   */
   skipped: boolean;
 }
 
@@ -57,8 +60,26 @@ type Listener = () => void;
 const api: CadoraBridge | undefined = (window as unknown as { cadora?: CadoraBridge }).cadora;
 const hasFullApi = !!api && typeof api.workspace === 'object';
 
+/** "로그인 없이"를 고른 것(이 PC의 localStorage에만 둔다. 계정 정보는 들어 있지 않다). */
+const SKIP_LOGIN_KEY = 'cadora:auth:skip:v1';
+function loadSkip(): boolean {
+  try {
+    return localStorage.getItem(SKIP_LOGIN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+function saveSkip(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(SKIP_LOGIN_KEY, '1');
+    else localStorage.removeItem(SKIP_LOGIN_KEY);
+  } catch {
+    /* 저장할 수 없으면 이번 실행에만 적용한다 */
+  }
+}
+
 const state: RealState = {
-  auth: { status: 'checking', me: null, pending: null, message: null, busy: false, skipped: false },
+  auth: { status: 'checking', me: null, pending: null, message: null, busy: false, skipped: loadSkip() },
   available: hasFullApi,
   info: null,
   workspaces: [],
@@ -242,6 +263,10 @@ async function refreshMe(): Promise<void> {
     if (me) {
       A.status = 'authenticated';
       A.message = null;
+      if (A.skipped) {
+        A.skipped = false;
+        saveSkip(false);
+      }
     } else if (A.status === 'checking' || A.status === 'offline' || A.status === 'authenticated') {
       A.status = 'logged_out';
     }
@@ -328,6 +353,7 @@ if (api && hasFullApi) {
     if (status !== 'pending') A.pending = null;
     if (status === 'authenticated') {
       A.skipped = false;
+      saveSkip(false);
       void refreshMe();
     }
     else if (status !== 'pending') A.me = null;
@@ -723,6 +749,7 @@ const real = {
     if (state.auth.pending && api) void api.team.cancelLogin().catch(() => undefined);
     state.auth.pending = null;
     state.auth.skipped = true;
+    saveSkip(true);
     state.auth.message = null;
     changed();
   },
@@ -735,6 +762,7 @@ const real = {
   },
   unskip() {
     state.auth.skipped = false;
+    saveSkip(false);
     state.auth.message = null;
     changed();
   },

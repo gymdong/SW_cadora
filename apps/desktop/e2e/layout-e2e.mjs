@@ -307,9 +307,9 @@ try {
   await sleep(800);
   app = launch();
   c = await connect(isApp);
-  await c.until(`!!document.querySelector('[data-act="real-skip-login"]')`, 15000);
-  await click(c, '[data-act="real-skip-login"]');
-  await c.until(`!!document.querySelector('[data-act="real-ws"]')`, 8000);
+  // "로그인 없이"는 이 PC에 기억한다: 다시 켜면 로그인 화면 없이 바로 작업공간이다.
+  const wsBack = await c.until(`!!document.querySelector('[data-act="real-ws"]')`, 15000);
+  check('다시 켜면 "로그인 없이"를 기억해 로그인 화면 없이 작업공간', wsBack && !(await c.ev(`!!document.querySelector('[data-act="real-skip-login"]')`)), await c.ev(`document.querySelector('[data-real-page]')?.getAttribute('data-real-page') || null`));
   await click(c, '[data-act="real-ws"]');
   await c.until(`!!document.querySelector('.rbottom')`, 8000);
   await sleep(500);
