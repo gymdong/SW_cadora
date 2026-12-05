@@ -43,6 +43,15 @@ win:
       arch: [x64]
   # 데모 브랜치 빌드라는 걸 파일 이름에 드러낸다.
   artifactName: ${productName}-Demo-Setup-${version}.${ext}
+  # x64 앱이 쓰지 않는 node-pty 파일은 넣지 않는다: 다른 플랫폼용 미리 빌드된 파일, 디버그 기호(.pdb),
+  # 빌드용 conpty 원본(third_party). 실행에는 prebuilds/win32-x64의 .node와 conpty/(conpty.dll·OpenConsole.exe)만 쓴다.
+  # 넣으면 설치 크기만 약 25MB 커진다.
+  files:
+    - "!**/node_modules/node-pty/prebuilds/win32-arm64/**"
+    - "!**/node_modules/node-pty/prebuilds/darwin-*/**"
+    - "!**/node_modules/node-pty/prebuilds/linux-*/**"
+    - "!**/node_modules/node-pty/prebuilds/**/*.pdb"
+    - "!**/node_modules/node-pty/third_party/**"
 nsis:
   oneClick: false
   perMachine: false
@@ -62,6 +71,7 @@ mac:
   # Windows용 node-pty 파일(conpty·winpty의 exe·dll)은 맥 앱에 넣지 않는다.
   files:
     - "!**/node_modules/node-pty/prebuilds/win32-*/**"
+    - "!**/node_modules/node-pty/prebuilds/linux-*/**"
     - "!**/node_modules/node-pty/third_party/**"
     - "!**/node_modules/node-pty/deps/**"
 linux:
