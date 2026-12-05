@@ -54,7 +54,7 @@ vi.mock('node:child_process', async (orig) => ({
   },
 }));
 
-const { Backlog, TerminalManager, KEEP_EXITED_AGENT_TERMINALS, nativeExitDelivered } = await import('./terminals');
+const { Backlog, TerminalManager, KEEP_EXITED_AGENT_TERMINALS, killTree, nativeExitDelivered } = await import('./terminals');
 
 describe('터미널 최근 출력(Backlog)', () => {
   it('한도 안팎만 보관하고 마지막 출력은 잃지 않는다', () => {
@@ -110,6 +110,17 @@ describe('터미널 관리', () => {
     expect(data[0]).toBe('마지막 줄');
     expect(data[1]).toContain('프로세스 종료');
     expect(m.backlog(t.termId)).toMatch(/^마지막 줄[\s\S]*프로세스 종료/);
+  });
+
+  it('pid가 아직 없으면(0 등) 프로세스 트리 종료 명령을 보내지 않는다(node-pty 1.2.0-beta는 출력 연결 뒤에 pid를 채운다)', async () => {
+    const signal = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    mock.execCalls.length = 0;
+    await killTree(0);
+    await killTree(-1);
+    await killTree(Number.NaN);
+    expect(signal).not.toHaveBeenCalled();
+    expect(mock.execCalls).toEqual([]);
+    signal.mockRestore();
   });
 
   it('터미널을 닫거나 셸이 스스로 끝나면 출력 중계 Worker를 끝낸다(node-pty 1.1.0 useConptyDll 누수)', async () => {

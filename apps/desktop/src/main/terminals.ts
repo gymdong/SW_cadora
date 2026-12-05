@@ -94,6 +94,12 @@ export function defaultShell(): { file: string; args: string[] } {
 
 export function killTree(pid: number): Promise<void> {
   return new Promise((resolve) => {
+    // node-pty 1.2.0-beta(Windows)는 출력 연결이 끝난 뒤에 pid를 채운다. 그 전(0)에 닫으면 끌 프로세스를 모르니 넘어간다
+    // (PID 0은 Windows의 System Idle Process이고, macOS·Linux의 process.kill(0)은 앱 자신의 프로세스 그룹이다).
+    if (!Number.isInteger(pid) || pid <= 0) {
+      resolve();
+      return;
+    }
     if (process.platform !== 'win32') {
       try {
         process.kill(-pid, 'SIGTERM');
