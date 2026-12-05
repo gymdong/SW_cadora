@@ -49,7 +49,7 @@ export class ConfigPlanner {
   stage(workspaceId: string, version: number, previous: unknown, next: unknown): Change[] {
     if (!workspaceId || !Number.isSafeInteger(version) || version < 1 || this.busy.has(workspaceId)) throw new Error('invalid_plan');
     const stored = this.store.load(this.accountId, workspaceId) as { inFlight?: unknown } | null;
-    if (stored && stored.inFlight !== null) throw new Error('recovery_required');
+    if (stored) throw new Error(stored.inFlight !== null ? 'recovery_required' : 'pending_plan_exists');
     const oldConfig = sharedConfigSchema.parse(previous);
     const target = structuredClone(sharedConfigSchema.parse(next));
     const changes = sections.filter((key) => JSON.stringify(oldConfig[key]) !== JSON.stringify(target[key])).map((path) => ({ id: randomUUID(), path, requiresApproval: path === 'repo' || path === 'scripts' }));

@@ -32,8 +32,7 @@ describe('shared configuration plans', () => {
     planner.stage('two', 2, initial(), changed());
     await expect(planner.apply('two', 2, [id])).rejects.toThrow('invalid_approval');
     await expect(planner.apply('one', 2, [id, id])).rejects.toThrow('invalid_approval');
-    planner.stage('one', 2, initial(), changed());
-    await expect(planner.apply('one', 2, [id])).rejects.toThrow('invalid_approval');
+    expect(() => planner.stage('one', 2, initial(), changed())).toThrow('pending_plan_exists');
     await expect(planner.apply('one', 2, [])).rejects.toThrow('stale_plan');
     expect(adapter.applySection).not.toHaveBeenCalled();
     expect(adapter.markApplied).not.toHaveBeenCalled();
