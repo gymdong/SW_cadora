@@ -1,5 +1,5 @@
-import { memberSchema, roleSchema, workspaceCreateSchema, workspaceDetailSchema, workspaceSchema } from '@cadora/protocol';
-import type { Role, WorkspaceType } from '@cadora/protocol';
+import { memberSchema, roleSchema, sharedConfigSchema, viewerConfigSchema, workspaceCreateSchema, workspaceDetailSchema, workspaceSchema } from '@cadora/protocol';
+import type { Role, SharedConfig, WorkspaceType } from '@cadora/protocol';
 import type { TeamAuth } from './auth';
 
 const segment = (value: unknown): string => {
@@ -30,6 +30,18 @@ export class TeamClient {
     const value = await this.call(`/workspaces/${segment(ws)}/members`);
     if (!Array.isArray(value)) throw new Error('멤버 목록을 확인할 수 없습니다.');
     return value.map((item) => memberSchema.parse(item));
+  }
+  async getConfig(ws: string) {
+    const value = await this.call(`/workspaces/${segment(ws)}/config`) as { version?: unknown; config?: unknown };
+    if (!Number.isSafeInteger(value.version) || (value.version as number) < 1) throw new Error('설정 버전을 확인할 수 없습니다.');
+    const shared = sharedConfigSchema.safeParse(value.config);
+    return { version: value.version as number, config: shared.success ? shared.data : viewerConfigSchema.parse(value.config) };
+  }
+  async putConfig(ws: string, baseVersion: number, config: SharedConfig, summary: string) {
+    if (!Number.isSafeInteger(baseVersion) || baseVersion < 0 || typeof summary !== 'string' || summary.length > 1000) throw new Error('설정 입력값을 확인하세요.');
+    const value = await this.call(`/workspaces/${segment(ws)}/config`, 'PUT', { baseVersion, config: sharedConfigSchema.parse(config), summary }) as { version?: unknown };
+    if (!Number.isSafeInteger(value.version) || (value.version as number) < 1) throw new Error('설정 버전을 확인할 수 없습니다.');
+    return { version: value.version as number };
   }
   async updateMemberRole(ws: string, user: string, role: Role): Promise<void> {
     await this.call(`/workspaces/${segment(ws)}/members/${segment(user)}`, 'PATCH', { role: roleSchema.parse(role) });

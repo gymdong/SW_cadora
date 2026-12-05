@@ -30,4 +30,18 @@ describe('team server IPC client', () => {
     await expect(team.previewInvite('code')).rejects.toThrow('초대가 만료');
     await expect(team.listMembers('team')).rejects.toThrow('권한이 없습니다');
   });
+  it('validates shared and viewer snapshots and sends versioned updates', async () => {
+    const config = { repo: null, scripts: [], pinnedTabs: [], materials: [], services: [], aiRules: null, secrets: [], watch: { extraIgnore: [] } };
+    const viewer = { repo: null, pinnedTabs: [], materials: [], services: [] };
+    const authorized = vi.fn().mockResolvedValueOnce(response({ version: 2, config, authorId: 'a', createdAt: 'now' })).mockResolvedValueOnce(response({ version: 2, config: viewer })).mockResolvedValueOnce(response({ version: 3 })).mockResolvedValueOnce(response({}, 409));
+    const team = new TeamClient({ authorized } as unknown as TeamAuth);
+    await expect(team.getConfig('team')).resolves.toEqual({ version: 2, config });
+    await expect(team.getConfig('team')).resolves.toEqual({ version: 2, config: viewer });
+    await expect(team.putConfig('team', 2, config, 'update')).resolves.toEqual({ version: 3 });
+    expect(JSON.parse(authorized.mock.calls[2][1].body)).toEqual({ baseVersion: 2, config, summary: 'update' });
+    await expect(team.putConfig('team', 2, config, 'stale')).rejects.toThrow('현재 상태와 충돌');
+    await expect(team.putConfig('team', -1, config, '')).rejects.toThrow();
+    await expect(team.putConfig('team', 2, { ...config, secrets: [{ name: 'token', value: 'private' }] } as never, '')).rejects.toThrow();
+    expect(authorized).toHaveBeenCalledTimes(4);
+  });
 });

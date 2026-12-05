@@ -18,6 +18,8 @@ const bridge: CadoraBridge = {
     revokeInvite: (id) => ipcRenderer.invoke('team:revokeInvite', id),
     invite: (ws, role) => ipcRenderer.invoke('team:invite', ws, role),
     previewInvite: (code) => ipcRenderer.invoke('team:previewInvite', code),
+    getConfig: (ws) => ipcRenderer.invoke('team:getConfig', ws),
+    putConfig: (ws, version, config, summary) => ipcRenderer.invoke('team:putConfig', ws, version, config, summary),
     getPrivacy: (ws) => ipcRenderer.invoke('team:getPrivacy', ws),
     setShareTaskTitle: (ws, on) => ipcRenderer.invoke('team:setShareTaskTitle', ws, on),
   },

@@ -84,6 +84,8 @@ void app.whenReady().then(() => {
   ipcMain.handle('team:revokeInvite', (e, id) => { trusted(e); return team.revokeInvite(id); });
   ipcMain.handle('team:invite', (e, ws, role) => { trusted(e); return team.invite(ws, role); });
   ipcMain.handle('team:previewInvite', (e, code) => { trusted(e); return team.previewInvite(code); });
+  ipcMain.handle('team:getConfig', (e, ws) => { trusted(e); return team.getConfig(ws); });
+  ipcMain.handle('team:putConfig', (e, ws, version, config, summary) => { trusted(e); return team.putConfig(ws, version, config, summary); });
   ipcMain.handle('team:getPrivacy', (e, ws) => { trusted(e); return team.getPrivacy(ws); });
   ipcMain.handle('team:setShareTaskTitle', (e, ws, on) => { trusted(e); return team.setShareTaskTitle(ws, on); });
   openMainWindow();

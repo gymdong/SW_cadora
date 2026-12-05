@@ -9,7 +9,7 @@ import type { CadoraAPI, Workspace, WorkspaceType, Role } from '@cadora/protocol
  * 아직 구현되지 않은 메서드를 존재하는 것처럼 선언하지 않도록 각 기능은 선택 속성이다.
  */
 export interface CadoraBridge extends Omit<Partial<CadoraAPI>, 'team' | 'on'> {
-  readonly team: Pick<CadoraAPI['team'], 'login' | 'me' | 'logout' | 'listMembers' | 'updateMemberRole' | 'removeMember' | 'listInvites' | 'revokeInvite' | 'invite' | 'previewInvite' | 'getPrivacy' | 'setShareTaskTitle'> & {
+  readonly team: Pick<CadoraAPI['team'], 'login' | 'me' | 'logout' | 'listMembers' | 'updateMemberRole' | 'removeMember' | 'listInvites' | 'revokeInvite' | 'invite' | 'previewInvite' | 'getPrivacy' | 'setShareTaskTitle' | 'getConfig' | 'putConfig'> & {
     createRemoteWorkspace(input: { name: string; type: WorkspaceType }): Promise<Workspace>;
     listRemoteWorkspaces(): Promise<(Workspace & { myRole: Role })[]>;
   };
