@@ -1,0 +1,83 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it } from 'vitest';
+import { installHooks, removeHooks } from './hook-installer';
+
+const roots: string[] = [];
+afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
+async function repo() {
+  const root = await mkdtemp(join(tmpdir(), 'cadora-install-')); roots.push(root);
+  execFileSync('git', ['init', root], { stdio: 'ignore' });
+  return root;
+}
+const relay = '/opt/Cadora/hook-relay.cjs';
+
+it('installs and removes only owned entries while retaining user edits and Git exclusion', async () => {
+  const root = await repo();
+  const dir = join(root, '.claude'); await mkdir(dir);
+  const target = join(dir, 'settings.local.json');
+  await writeFile(target, JSON.stringify({ permissions: { allow: ['Read'] }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'user-hook' }] }] } }));
+  const receipt = await installHooks(root, relay);
+  expect(receipt.added).toHaveLength(6);
+  expect(execFileSync('git', ['check-ignore', '-q', '--', '.claude/settings.local.json'], { cwd: root }).length).toBe(0);
+  const current = JSON.parse(await readFile(target, 'utf8'));
+  current.permissions.allow.push('Write');
+  current.hooks.Stop.push({ hooks: [{ type: 'command', command: 'new-user-hook' }] });
+  await writeFile(target, JSON.stringify(current));
+  const second = await installHooks(root, relay);
+  expect(second.added).toEqual([]);
+  await removeHooks(receipt);
+  const result = JSON.parse(await readFile(target, 'utf8'));
+  expect(result.permissions.allow).toEqual(['Read', 'Write']);
+  expect(result.hooks.Stop).toEqual([{ hooks: [{ type: 'command', command: 'user-hook' }] }, { hooks: [{ type: 'command', command: 'new-user-hook' }] }]);
+  expect(execFileSync('git', ['check-ignore', '-q', '--', '.claude/settings.local.json'], { cwd: root }).length).toBe(0);
+});
+
+it('refuses tracked or malformed settings without replacing user content', async () => {
+  const root = await repo(); const dir = join(root, '.claude'); await mkdir(dir);
+  const target = join(dir, 'settings.local.json');
+  await writeFile(target, '{ invalid');
+  await expect(installHooks(root, relay)).rejects.toThrow();
+  expect(await readFile(target, 'utf8')).toBe('{ invalid');
+  await writeFile(target, '{}');
+  execFileSync('git', ['add', '-f', '.claude/settings.local.json'], { cwd: root });
+  await expect(installHooks(root, relay)).rejects.toThrow('tracked');
+  expect(await readFile(target, 'utf8')).toBe('{}');
+});
+
+it.skipIf(process.platform === 'win32')('refuses a symlinked settings directory', async () => {
+  const root = await repo(); const outside = await mkdtemp(join(tmpdir(), 'cadora-outside-')); roots.push(outside);
+  await symlink(outside, join(root, '.claude'));
+  await expect(installHooks(root, relay)).rejects.toThrow('Unsafe settings directory');
+});
+
+it('refuses ambiguous removal without damaging settings and can retry after repair', async () => {
+  const root = await repo();
+  const receipt = await installHooks(root, relay);
+  const target = join(root, '.claude', 'settings.local.json');
+  const settings = JSON.parse(await readFile(target, 'utf8'));
+  settings.hooks.Stop.push(settings.hooks.Stop[0]);
+  const ambiguous = JSON.stringify(settings);
+  await writeFile(target, ambiguous);
+  await expect(removeHooks(receipt)).rejects.toThrow('Ambiguous');
+  expect(await readFile(target, 'utf8')).toBe(ambiguous);
+  settings.hooks.Stop.pop();
+  await writeFile(target, JSON.stringify(settings));
+  await removeHooks(receipt);
+  expect(JSON.parse(await readFile(target, 'utf8')).hooks.Stop).toEqual([]);
+});
+
+it('does not write settings when Git exclusion is overridden and can retry', async () => {
+  const root = await repo(); const dir = join(root, '.claude'); await mkdir(dir);
+  const target = join(dir, 'settings.local.json');
+  await writeFile(target, '{"user":true}');
+  await writeFile(join(root, '.gitignore'), '!.claude/settings.local.json\n');
+  await expect(installHooks(root, relay)).rejects.toThrow('not ignored');
+  expect(await readFile(target, 'utf8')).toBe('{"user":true}');
+  await writeFile(join(root, '.gitignore'), '');
+  const receipt = await installHooks(root, relay);
+  expect(receipt.added).toHaveLength(6);
+  await removeHooks(receipt);
+});
