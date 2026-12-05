@@ -75,6 +75,7 @@ const bridge: CadoraBridge = {
       for (const part of splitForIpc(data, TERMINAL_WRITE_CHUNK)) ipcRenderer.send('cadora:terminal:write', termId, part);
     },
     resize: (termId, cols, rows) => ipcRenderer.send('cadora:terminal:resize', termId, cols, rows),
+    setSize: (cols, rows) => call('terminal:setSize', cols, rows),
     close: (termId) => call('terminal:close', termId),
     backlog: (termId) => call('terminal:backlog', termId),
   },

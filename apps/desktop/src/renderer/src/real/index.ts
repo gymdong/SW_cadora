@@ -2,6 +2,7 @@
  * 실제 기능 연결층(데모 브랜치). 프로토타입 화면(proto/app.js)이 window.CadoraReal을 통해 쓴다.
  * - 상태: 이 PC의 실제 워크스페이스·탭·터미널·에이전트·파일 변경·다운로드(모두 window.cadora로 받는다).
  * - 터미널: xterm.js를 화면 위 고정 레이어에 두고, app.js가 그린 자리(data-real-slot="term")에 맞춘다.
+ *   터미널을 열기 전에 그 자리의 열·행 수를 main에 알려, 새 터미널이 처음부터 화면 크기로 뜨게 한다.
  *   app.js는 상태가 바뀔 때마다 innerHTML을 통째로 다시 그리므로 터미널을 그 안에 두면 매번 사라진다.
  * - 웹 페이지: main의 WebContentsView를 data-real-slot="page" 영역에 배치한다. 모달·메뉴가 열리면 숨긴다
  *   (네이티브 뷰는 HTML 위에 그려지므로 가리지 않게).
@@ -9,7 +10,7 @@
  *   localStorage에만 둔다. 끄는 동안에는 웹 뷰를 숨긴다(네이티브 뷰 위로 지나가는 마우스를 웹페이지가 가져가지 않게).
  */
 import { FitAddon } from '@xterm/addon-fit';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ITerminalOptions } from '@xterm/xterm';
 import type {
   AgentRunInfo,
   AuthStatus,
@@ -112,6 +113,9 @@ interface XT {
 }
 const xterms = new Map<string, XT>();
 let overlay: HTMLDivElement | null = null;
+/** 마지막으로 잰 터미널 자리 크기와 main에 알린 크기("열x행"). */
+let termSize: { cols: number; rows: number } | null = null;
+let sentTermSize = '';
 
 function overlayRoot(): HTMLDivElement {
   if (!overlay) {
@@ -123,17 +127,20 @@ function overlayRoot(): HTMLDivElement {
   return overlay;
 }
 
+const TERM_OPTIONS: ITerminalOptions = {
+  fontFamily: 'Consolas, "Cascadia Mono", D2Coding, ui-monospace, monospace',
+  fontSize: 14,
+  lineHeight: 1.2,
+  cursorBlink: true,
+  scrollback: 5000,
+  theme: { background: '#14171b', foreground: '#d0d6de', cursor: '#2dd4bf', selectionBackground: '#2dd4bf55' },
+};
+
 function xtermFor(termId: string): XT {
   let x = xterms.get(termId);
   if (x) return x;
-  const term = new Terminal({
-    fontFamily: 'Consolas, "Cascadia Mono", D2Coding, ui-monospace, monospace',
-    fontSize: 14,
-    lineHeight: 1.2,
-    cursorBlink: true,
-    scrollback: 5000,
-    theme: { background: '#14171b', foreground: '#d0d6de', cursor: '#2dd4bf', selectionBackground: '#2dd4bf55' },
-  });
+  // pty와 같은 크기로 시작한다. 화면에 붙기 전에 온 첫 출력(프롬프트)이 80열에 맞춰 꺾였다가 다시 펴지며 깨지지 않게.
+  const term = new Terminal({ ...TERM_OPTIONS, ...(termSize ?? {}) });
   const fit = new FitAddon();
   term.loadAddon(fit);
   const el = document.createElement('div');
@@ -159,6 +166,53 @@ function xtermFor(termId: string): XT {
   // 다른 화면으로 갔다 올 때까지 비어 보임). 만들자마자 다시 배치한다.
   queueLayout();
   return x;
+}
+
+/**
+ * 터미널 자리(data-real-slot="term")에 xterm을 그리면 몇 열·몇 줄이 되는지 잰다. 터미널이 하나도 없어도 잴 수 있게
+ * 화면 밖에 숨긴 xterm 하나로 글자 크기를 잰다(같은 글꼴·설정). main은 다음 터미널을 이 크기로 띄운다.
+ */
+let probe: { fit: FitAddon; box: HTMLDivElement } | null = null;
+function measureTermSize(): { cols: number; rows: number } | null {
+  const slot = document.querySelector<HTMLElement>('[data-real-slot="term"]');
+  if (!slot) return null;
+  const r = slot.getBoundingClientRect();
+  // 터미널은 오버레이 안쪽(패딩을 뺀 자리)에 그려진다.
+  const pad = getComputedStyle(overlayRoot());
+  const width = r.width - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
+  const height = r.height - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom);
+  if (!(width > 40 && height > 20)) return null;
+  if (!probe) {
+    const box = document.createElement('div');
+    box.className = 'real-term';
+    box.setAttribute('aria-hidden', 'true');
+    Object.assign(box.style, { position: 'fixed', left: '-10000px', top: '0', visibility: 'hidden', pointerEvents: 'none' });
+    document.body.appendChild(box);
+    const term = new Terminal({ ...TERM_OPTIONS, cursorBlink: false, disableStdin: true });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(box);
+    probe = { fit, box };
+  }
+  probe.box.style.width = `${width}px`;
+  probe.box.style.height = `${height}px`;
+  const d = probe.fit.proposeDimensions();
+  if (!d || !Number.isFinite(d.cols) || !Number.isFinite(d.rows)) return null;
+  return { cols: Math.min(500, Math.max(2, d.cols)), rows: Math.min(300, Math.max(1, d.rows)) };
+}
+
+/** 터미널 자리 크기가 바뀌었으면 main에 알린다. 터미널을 열기 전에는 이것을 기다려 새 터미널이 화면 크기로 뜨게 한다. */
+async function syncTermSize(): Promise<void> {
+  if (!api) return;
+  const d = measureTermSize();
+  if (!d) return;
+  termSize = d;
+  const key = `${d.cols}x${d.rows}`;
+  if (key === sentTermSize) return;
+  sentTermSize = key;
+  await api.terminal.setSize(d.cols, d.rows).catch(() => {
+    sentTermSize = '';
+  });
 }
 
 function disposeXterm(termId: string): void {
@@ -469,6 +523,7 @@ function layout(selectedWsId: string | null): void {
   const root = overlayRoot();
   const termSlot = document.querySelector<HTMLElement>('[data-real-slot="term"]');
   const termId = ws ? state.activeTerm[ws.id] : null;
+  if (termSlot && !resizing) void syncTermSize();
   if (!termSlot || !termId) {
     root.style.display = 'none';
     return;
@@ -546,6 +601,11 @@ const real = {
     for (let i = Math.max(0, end - lines); i < end; i++) out.push(b.getLine(i)?.translateToString(true) ?? '');
     return out.join('\n');
   },
+  /** 점검용: 터미널 자리 크기(main에 알린 열·행)와 그 터미널 화면(xterm)의 열·행. */
+  terminalSize(termId: string) {
+    const x = xterms.get(termId);
+    return { slot: termSize, term: x ? { cols: x.term.cols, rows: x.term.rows } : null };
+  },
   focusTerminal(wsId: string) {
     const id = state.activeTerm[wsId];
     if (id) xterms.get(id)?.term.focus();
@@ -558,6 +618,7 @@ const real = {
         if (ws && ws.state !== 'sleep') await api.workspace.activate(wsId);
         if (!state.loaded[wsId]) await loadWorkspace(wsId);
         if (!(state.terminals[wsId] ?? []).length && ws && ws.state !== 'sleep') {
+          await syncTermSize();
           const t = await api.terminal.open(wsId);
           state.activeTerm[wsId] = t.termId;
         }
@@ -594,6 +655,7 @@ const real = {
   openDownloadPage: (app: ExternalApp) => api && guard(api.apps.openDownloadPage(app)),
   async newTerminal(wsId: string) {
     if (!api) return;
+    await syncTermSize();
     const t = await guard(api.terminal.open(wsId));
     if (t) state.activeTerm[wsId] = t.termId;
     changed();
@@ -605,6 +667,7 @@ const real = {
   closeTerminal: (termId: string) => api && guard(api.terminal.close(termId)),
   async startAgent(wsId: string, taskTitle: string) {
     if (!api) return;
+    await syncTermSize();
     const run = await guard(api.agents.start(wsId, { tool: 'claude', taskTitle }));
     if (run) {
       state.activeTerm[wsId] = run.termId;

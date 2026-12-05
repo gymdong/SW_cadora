@@ -23,6 +23,9 @@ const Id = (prefix: string) => z.string().regex(new RegExp(`^${prefix}_[a-f0-9]{
 const WsId = Id('ws');
 const TabId = Id('tab');
 const TermId = Id('term');
+/** 터미널 크기(열·행). 화면이 보내는 값이라 범위를 정해 둔다. */
+const TermCols = z.number().int().min(2).max(500);
+const TermRows = z.number().int().min(1).max(300);
 const RunId = Id('run');
 const Url = z.string().min(1).max(2048);
 const Bounds = z
@@ -187,9 +190,8 @@ export function registerIpc(s: Services): void {
   });
   handle('terminal:list', z.tuple([WsId]), ([wsId]) => s.terminals.list(wsId));
   on('terminal:write', z.tuple([TermId, z.string().max(65536)]), ([termId, data]) => s.terminals.write(termId, data));
-  on('terminal:resize', z.tuple([TermId, z.number().int().min(2).max(500), z.number().int().min(1).max(300)]), ([termId, cols, rows]) =>
-    s.terminals.resize(termId, cols, rows),
-  );
+  on('terminal:resize', z.tuple([TermId, TermCols, TermRows]), ([termId, cols, rows]) => s.terminals.resize(termId, cols, rows));
+  handle('terminal:setSize', z.tuple([TermCols, TermRows]), ([cols, rows]) => s.terminals.setSize(cols, rows));
   handle('terminal:close', z.tuple([TermId]), async ([termId]) => {
     termOf(termId);
     await s.terminals.close(termId);

@@ -216,6 +216,8 @@ export interface CadoraBridge {
     list(wsId: string): Promise<TerminalInfo[]>;
     write(termId: string, data: string): void;
     resize(termId: string, cols: number, rows: number): void;
+    /** 터미널 자리 크기(열·행). 다음에 여는 터미널이 이 크기로 뜬다. 터미널을 열기 전에 기다린다. */
+    setSize(cols: number, rows: number): Promise<void>;
     close(termId: string): Promise<void>;
     /** 화면을 다시 그릴 때 지난 출력을 받는다(최근 일부만 보관). */
     backlog(termId: string): Promise<string>;

@@ -171,6 +171,17 @@ describe('터미널 관리', () => {
     expect(mock.ptys.at(-1)!.opts).toMatchObject({ cols: 88, rows: 14 });
   });
 
+  it('터미널이 하나도 없을 때 화면이 알려 준 터미널 자리 크기로 첫 터미널을 띄운다', () => {
+    const m = new TerminalManager();
+    m.setSize(132, 31);
+    const a = m.spawn(spec('shell', 'wsF'));
+    expect(mock.ptys.at(-1)!.opts).toMatchObject({ cols: 132, rows: 31 });
+    // 떠 있는 터미널의 크기가 바뀌면 그 크기가 다음 터미널 크기다.
+    m.resize(a.termId, 120, 30);
+    m.spawn(spec('agent', 'wsF'));
+    expect(mock.ptys.at(-1)!.opts).toMatchObject({ cols: 120, rows: 30 });
+  });
+
   it('node-pty 내부 구조가 없으면(macOS·Linux·다른 버전) 네이티브 종료 알림을 기다리지 않는다', () => {
     const onExit = () => undefined;
     expect(nativeExitDelivered({} as never)).toBe(true);

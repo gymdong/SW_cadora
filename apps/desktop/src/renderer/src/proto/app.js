@@ -926,7 +926,7 @@
     const term = `<div class="rterm"><div class="rterm-h">${ttabs}<span class="grow"></span>
         <button class="tbtn" data-act="real-term-new">+ PowerShell</button>
         <button class="tbtn claude" data-act="real-agent-open" ${info.claudeAvailable ? '' : 'disabled title="Claude Code를 찾지 못했어요"'}>▶ Claude Code</button></div>
-        ${terms.length ? '<div class="rterm-slot" data-real-slot="term"></div>' : '<div class="rterm-empty">터미널이 없어요. + PowerShell로 여세요.</div>'}</div>`;
+        <div class="rterm-slot" data-real-slot="term">${terms.length ? '' : '<div class="rterm-empty">터미널이 없어요. + PowerShell로 여세요.</div>'}</div></div>`;
     if (focus) {
       return `<div class="home rhome focus" data-real-focus>
         <div class="tabbar">${strip}<span class="sync">${esc(w.name)} · 웹페이지만 보는 중 · F11이나 [원래대로]로 돌아가요</span></div>
