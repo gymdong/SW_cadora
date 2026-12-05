@@ -6,7 +6,7 @@
  * - 권한 요청(카메라·위치·알림 등)은 기본 거부한다.
  * - 페이지를 열지 못하면(없는 주소·꺼진 서버·인증서 오류) 웹 뷰를 숨기고, 그 자리에 화면이 안내를 그린다(TabInfo.error).
  *   웹 뷰는 HTML 위에 그려지므로 숨겨야 안내가 보인다. 다른 페이지가 열리면 안내를 지운다.
- * - 팝업 창은 앱 창 가운데에 두고, 열린 팝업 수만큼 비켜 띄운다(전에는 화면 가운데에 정확히 겹쳐 떴다).
+ * - 팝업 창은 앱 창 가운데에 두고, 열린 팝업 수만큼 비켜 띄운다(전에는 같은 자리에 정확히 겹쳐 떴다).
  */
 import { BrowserWindow, WebContentsView, screen, session, shell, type Session, type WebContents } from 'electron';
 import { spawn } from 'node:child_process';

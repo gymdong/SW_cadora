@@ -51,7 +51,7 @@ export const POPUP_STEP = 32;
 
 /**
  * 팝업 창 자리: 앱 창 가운데에 두고, 이미 열린 팝업 수(index)만큼 비켜 놓는다. 화면(작업 영역) 밖으로 나가지 않게 한다.
- * 전에는 자리를 정하지 않아 여러 개가 화면 가운데에 정확히 겹쳐 떴다.
+ * 전에는 자리를 정하지 않아 여러 개가 같은 자리에 정확히 겹쳐 떴다.
  */
 export function popupBounds(parent: Rect, area: Rect, index: number): Rect {
   const width = Math.min(POPUP_SIZE.width, area.width);
