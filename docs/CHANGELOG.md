@@ -17,6 +17,28 @@
 - 승인: 사용자 승인 여부
 ```
 
+## 2026-12-05 — Claude Code hook과 에이전트 상태 대응 변경
+
+- 관련 이슈: #48
+- 요구사항 변경: 변경됨 — API.md §4.3 hook 정제 규칙과 §5.3 상태 대응표에서 SessionStart·UserPromptSubmit·SessionEnd의 대응을 바꿨다.
+- 이슈 변경: 변경 없음 — #48의 "Hook 감지" 범위 안의 세부 규칙이다.
+- 문서 반영: 반영됨 — API.md §4.3(SessionStart·UserPromptSubmit·SessionEnd 행, 실행 종료 문장), §5.3(working·idle 행).
+- 변경 전: `SessionStart` → `agent_status(working)`, `UserPromptSubmit` → `agent_activity(user_input)`, `SessionEnd` → `agent_run(status: exited)`. §5.3의 working 근거는 "SessionStart, PostToolUse", idle 근거는 "Stop 이후 확인함".
+- 변경 후: `SessionStart` → `agent_status(idle)`(`source`가 `compact`면 이벤트 없음), `UserPromptSubmit` → `agent_activity(user_input)`와 `agent_status(working)`, `SessionEnd` → 이벤트 없음. 실행 종료 `agent_run(status: exited)`는 에이전트 프로세스가 실제로 끝날 때 보낸다. §5.3의 working 근거는 "UserPromptSubmit, PostToolUse", idle 근거는 "SessionStart(`compact` 제외), Stop 이후 확인함".
+- 이유와 영향: Claude Code를 켜기만 해도(입력을 기다리는 중인데) "작업 중"으로 보였고, `/clear`에도 SessionEnd가 와서 실행이 끝난 것으로 기록됐다. SessionStart는 대화 압축(자동 압축 포함) 뒤에도 `source: compact`로 오므로, 작업 중에 압축돼도 "대기"로 바뀌지 않게 그때는 상태를 바꾸지 않는다. 이 `compact` 예외는 승인받은 변경안에 없던 세부 규칙으로, 승인 뒤 Claude Code hook 문서를 확인해 더했다. 데모는 0.4.3부터 이 규칙을 따르고, 정식 데스크톱(#48)도 같은 규칙을 따른다. 팀 이벤트 형식과 상태 값 목록은 바뀌지 않는다.
+- 승인: 2026-12-05 사용자가 변경안(변경 전·후)을 확인하고 "진행"으로 승인했다.
+
+## 2026-12-04 — 워크스페이스 환경변수에서 예약 이름 제외
+
+- 관련 이슈: #48
+- 요구사항 변경: 변경됨 — PRD FR-03의 "지정 환경변수"에서 시스템·Cadora 예약 이름을 제외했다.
+- 이슈 변경: 변경 없음 — #48의 "cwd/env 격리" 범위 안의 세부 규칙이다.
+- 문서 반영: 반영됨 — PRD.md FR-03, API.md §4.1(에이전트 실행 환경).
+- 변경 전: 워크스페이스별 작업 폴더(cwd), 지정 환경변수 및 실행 스크립트를 적용한 내장 터미널을 제공한다.
+- 변경 후: 워크스페이스별 작업 폴더(cwd), 지정 환경변수(시스템·Cadora 예약 이름 제외) 및 실행 스크립트를 적용한 내장 터미널을 제공한다. Windows 에이전트 환경에는 `NoDefaultCurrentDirectoryInExePath=1`을 넣고, 프록시·인증서 변수는 사용자 환경에서 넘긴다.
+- 이유와 영향: PATH 같은 시스템 값이나 Cadora가 넣는 값(`CADORA_HOOK_*`, `CADORA_RUN_ID`, `NoDefaultCurrentDirectoryInExePath`)을 워크스페이스 값으로 바꾸면 실행 파일 바꿔치기나 hook 위조가 가능해 막았다. Windows에서 에이전트 안 cmd로 현재 폴더의 스크립트를 실행할 때는 `.\`를 붙여야 한다(bash의 `./`는 그대로). 데모 0.4.1에 구현했고 정식 데스크톱(#48)도 같은 규칙을 따른다.
+- 승인: 2026-12-04 사용자가 변경안(변경 전·후)을 확인하고 진행을 맡겼다.
+
 ## 2026-12-04 — 팀 서버 호스팅 결정
 
 - 관련 이슈: #51
