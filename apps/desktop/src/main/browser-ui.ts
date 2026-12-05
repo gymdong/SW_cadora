@@ -29,6 +29,8 @@ export function loadErrorMessage(code: number): string {
     case -113: // ERR_SSL_VERSION_OR_CIPHER_MISMATCH
     case -501: // ERR_INSECURE_RESPONSE
       return '보안 연결을 만들지 못했어요.';
+    case -312: // ERR_UNSAFE_PORT
+      return '브라우저가 보안상 막아 둔 포트라 열 수 없어요. 다른 포트를 써 주세요.';
     case -310: // ERR_TOO_MANY_REDIRECTS
       return '이 페이지가 다른 주소로 너무 많이 넘겨요.';
     case -10: // ERR_ACCESS_DENIED

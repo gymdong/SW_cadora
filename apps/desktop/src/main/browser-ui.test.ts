@@ -9,6 +9,7 @@ describe('페이지를 열지 못했을 때 안내', () => {
     expect(loadErrorMessage(-118)).toContain('응답하지 않아요'); // ERR_CONNECTION_TIMED_OUT
     expect(loadErrorMessage(-202)).toContain('인증서'); // ERR_CERT_AUTHORITY_INVALID
     expect(loadErrorMessage(-201)).toContain('인증서'); // ERR_CERT_DATE_INVALID
+    expect(loadErrorMessage(-312)).toContain('포트'); // ERR_UNSAFE_PORT(예: :1, :25, :6000)
     expect(loadErrorMessage(-999)).toBe('페이지를 열지 못했어요.');
     expect(loadErrorMessage(-300)).toBe('페이지를 열지 못했어요.');
   });
