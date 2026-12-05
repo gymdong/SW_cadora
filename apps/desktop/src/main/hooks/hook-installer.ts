@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { mergeHookSettings } from './hook-settings';
 
@@ -10,6 +10,19 @@ const git = promisify(execFile);
 const settingsPath = '.claude/settings.local.json';
 type Settings = Record<string, unknown>;
 export type HookInstallReceipt = { root: string; relayPath: string; added: string[] };
+type InstallJournal = { version: 1; receipt: HookInstallReceipt; before: string; after: string };
+const journalName = '.cadora-hooks.json';
+const digest = (value: Buffer | null): string => value === null ? 'missing' : createHash('sha256').update(value).digest('hex');
+
+async function readJournal(dir: string): Promise<InstallJournal | null> {
+  const data = await regularFile(join(dir, journalName));
+  if (!data) return null;
+  const journal: unknown = JSON.parse(data.toString('utf8'));
+  if (!journal || typeof journal !== 'object' || Array.isArray(journal)) throw new Error('Invalid Hook journal');
+  const value = journal as InstallJournal;
+  if (value.version !== 1 || !value.receipt || value.receipt.root !== dirname(dir) || typeof value.receipt.relayPath !== 'string' || !Array.isArray(value.receipt.added) || !value.receipt.added.every((name) => typeof name === 'string') || typeof value.before !== 'string' || typeof value.after !== 'string') throw new Error('Invalid Hook journal');
+  return value;
+}
 
 async function regularFile(path: string): Promise<Buffer | null> {
   try {
@@ -34,6 +47,13 @@ async function gitOutput(root: string, args: string[]): Promise<string> {
   return result.stdout.trim();
 }
 
+async function removeOwnedLock(path: string, identity: { dev: number; ino: number }): Promise<void> {
+  try {
+    const current = await lstat(path);
+    if (current.dev === identity.dev && current.ino === identity.ino) await rm(path);
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+}
+
 async function locked<T>(root: string, action: (dir: string) => Promise<T>): Promise<T> {
   if (!isAbsolute(root)) throw new Error('Invalid project root');
   const actualRoot = await realpath(root);
@@ -44,7 +64,11 @@ async function locked<T>(root: string, action: (dir: string) => Promise<T>): Pro
   if (!stat.isDirectory() || stat.isSymbolicLink() || await realpath(dir) !== dir) throw new Error('Unsafe settings directory');
   const lockPath = join(dir, '.cadora-hooks.lock');
   const lock = await open(lockPath, 'wx', 0o600);
-  try { return await action(dir); } finally { await lock.close(); await rm(lockPath, { force: true }); }
+  const identity = await lock.stat();
+  try { return await action(dir); } finally {
+    await lock.close();
+    await removeOwnedLock(lockPath, identity);
+  }
 }
 
 async function atomicWrite(path: string, before: Buffer | null, content: string): Promise<void> {
@@ -68,6 +92,7 @@ async function atomicWrite(path: string, before: Buffer | null, content: string)
 export async function installHooks(root: string, relayPath: string): Promise<HookInstallReceipt> {
   return locked(root, async (dir) => {
     const actualRoot = dirname(dir);
+    if (await readJournal(dir)) throw new Error('Hook recovery required');
     const target = join(dir, 'settings.local.json');
     const before = await regularFile(target);
     const settings = parseSettings(before);
@@ -79,18 +104,25 @@ export async function installHooks(root: string, relayPath: string): Promise<Hoo
     const exclude = resolve(actualRoot, await gitOutput(actualRoot, ['rev-parse', '--git-path', 'info/exclude']));
     const originalExclude = await regularFile(exclude);
     if (originalExclude === null) throw new Error('Git exclude unavailable');
-    const entries = ['/.claude/settings.local.json', '/.claude/.cadora-*.tmp', '/.claude/.cadora-hooks.lock'];
+    const entries = ['/.claude/settings.local.json', '/.claude/.cadora-*.tmp', '/.claude/.cadora-hooks.lock', '/.claude/.cadora-hooks.json'];
     const existing = originalExclude.toString('utf8').split(/\r?\n/);
     const missing = entries.filter((entry) => !existing.includes(entry));
     if (missing.length) {
       const handle = await open(exclude, constants.O_WRONLY | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0));
       try { await handle.writeFile(`${originalExclude.length && !originalExclude.toString('utf8').endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`); await handle.sync(); } finally { await handle.close(); }
     }
-    for (const path of [settingsPath, '.claude/.cadora-test.tmp', '.claude/.cadora-hooks.lock']) {
+    for (const path of [settingsPath, '.claude/.cadora-test.tmp', '.claude/.cadora-hooks.lock', '.claude/.cadora-hooks.json']) {
       try { await gitOutput(actualRoot, ['check-ignore', '-q', '--', path]); } catch { throw new Error('Settings file is not ignored'); }
     }
-    if (added.length) await atomicWrite(target, before, `${JSON.stringify(merged, null, 2)}\n`);
-    return { root: actualRoot, relayPath, added };
+    const receipt = { root: actualRoot, relayPath, added };
+    if (added.length) {
+      const content = `${JSON.stringify(merged, null, 2)}\n`;
+      const journal: InstallJournal = { version: 1, receipt, before: digest(before), after: digest(Buffer.from(content)) };
+      const handle = await open(join(dir, journalName), 'wx', 0o600);
+      try { await handle.writeFile(JSON.stringify(journal)); await handle.sync(); } finally { await handle.close(); }
+      await atomicWrite(target, before, content);
+    }
+    return receipt;
   });
 }
 
@@ -115,5 +147,19 @@ export async function removeHooks(receipt: HookInstallReceipt): Promise<void> {
       result[name] = entries.filter((entry) => JSON.stringify(entry) !== expected);
     }
     await atomicWrite(target, before, `${JSON.stringify({ ...settings, hooks: result }, null, 2)}\n`);
+    const journal = await readJournal(dir);
+    if (journal && JSON.stringify(journal.receipt) === JSON.stringify(receipt)) await rm(join(dir, journalName));
+  });
+}
+
+/** Recover an interrupted install without restoring or overwriting user settings. */
+export async function recoverHookInstall(root: string): Promise<HookInstallReceipt | null> {
+  return locked(root, async (dir) => {
+    const journal = await readJournal(dir);
+    if (!journal) return null;
+    const current = digest(await regularFile(join(dir, 'settings.local.json')));
+    if (current === journal.after) return journal.receipt;
+    if (current === journal.before) { await rm(join(dir, journalName)); return null; }
+    throw new Error('Hook recovery conflicts with changed settings');
   });
 }

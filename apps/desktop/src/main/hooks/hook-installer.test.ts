@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { installHooks, removeHooks } from './hook-installer';
+import { installHooks, recoverHookInstall, removeHooks } from './hook-installer';
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
@@ -26,8 +26,7 @@ it('installs and removes only owned entries while retaining user edits and Git e
   current.permissions.allow.push('Write');
   current.hooks.Stop.push({ hooks: [{ type: 'command', command: 'new-user-hook' }] });
   await writeFile(target, JSON.stringify(current));
-  const second = await installHooks(root, relay);
-  expect(second.added).toEqual([]);
+  await expect(installHooks(root, relay)).rejects.toThrow('recovery required');
   await removeHooks(receipt);
   const result = JSON.parse(await readFile(target, 'utf8'));
   expect(result.permissions.allow).toEqual(['Read', 'Write']);
@@ -79,5 +78,43 @@ it('does not write settings when Git exclusion is overridden and can retry', asy
   await writeFile(join(root, '.gitignore'), '');
   const receipt = await installHooks(root, relay);
   expect(receipt.added).toHaveLength(6);
+  await removeHooks(receipt);
+});
+
+it('recovers a completed install receipt and preserves conflicting external edits', async () => {
+  const root = await repo();
+  const receipt = await installHooks(root, relay);
+  expect(await recoverHookInstall(root)).toEqual(receipt);
+  const target = join(root, '.claude', 'settings.local.json');
+  const changed = JSON.parse(await readFile(target, 'utf8'));
+  changed.user = 'new setting';
+  await writeFile(target, JSON.stringify(changed));
+  await expect(recoverHookInstall(root)).rejects.toThrow('conflicts');
+  expect(JSON.parse(await readFile(target, 'utf8')).user).toBe('new setting');
+  await removeHooks(receipt);
+  expect(await recoverHookInstall(root)).toBeNull();
+});
+
+it('discards an interrupted journal if the original settings are untouched', async () => {
+  const root = await repo();
+  const dir = join(root, '.claude'); await mkdir(dir);
+  const target = join(dir, 'settings.local.json');
+  await writeFile(target, '{"user":true}');
+  await installHooks(root, relay);
+  await writeFile(target, '{"user":true}');
+  expect(await recoverHookInstall(root)).toBeNull();
+  const receipt = await installHooks(root, relay);
+  await removeHooks(receipt);
+});
+
+it('refuses an existing lock without modifying the lock or settings', async () => {
+  const root = await repo();
+  const dir = join(root, '.claude'); await mkdir(dir);
+  const lock = join(dir, '.cadora-hooks.lock');
+  await writeFile(lock, 'held');
+  await expect(installHooks(root, relay)).rejects.toThrow();
+  expect(await readFile(lock, 'utf8')).toBe('held');
+  await rm(lock);
+  const receipt = await installHooks(root, relay);
   await removeHooks(receipt);
 });
