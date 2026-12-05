@@ -46,16 +46,23 @@ public final class AlertRules {
                 add(results, evidenceByKey, new Alert("env|" + f.relativePath() + "|" + f.branch(), "env", "info", "환경 변경", f.branch().equals(input.baseBranch()) ? "인프라 파일이 기준 브랜치에 반영됨 → 로컬 서버 재시작 확인" : "인프라 파일이 다른 브랜치에서 변경 중", f.userId(), f.relativePath(), f.branch(), null, null, new ArrayList<>(List.of(f.id())), f.branch().equals(input.baseBranch()) ? List.of("restart", "evidence", "dismiss") : List.of("evidence", "dismiss")));
         }
         Map<RunOwner, List<File>> filesByRun = new HashMap<>();
+        Map<RunOwner, Set<String>> dirsByRun = new HashMap<>();
         for (File file : input.files()) {
-            if (!shared(file.category())) filesByRun.computeIfAbsent(new RunOwner(file.runId(), file.userId()), ignored -> new ArrayList<>()).add(file);
+            if (!shared(file.category())) {
+                RunOwner owner = new RunOwner(file.runId(), file.userId());
+                filesByRun.computeIfAbsent(owner, ignored -> new ArrayList<>()).add(file);
+                dirsByRun.computeIfAbsent(owner, ignored -> new LinkedHashSet<>()).add(dir(file.relativePath()));
+            }
         }
         for (Run my : mine) {
-            List<File> myFiles = filesByRun.getOrDefault(new RunOwner(my.id(), my.userId()), List.of());
-            Set<String> myDirs = new HashSet<>(myFiles.stream().map(f -> dir(f.relativePath())).toList());
+            RunOwner myOwner = new RunOwner(my.id(), my.userId());
+            List<File> myFiles = filesByRun.getOrDefault(myOwner, List.of());
+            Set<String> myDirs = dirsByRun.getOrDefault(myOwner, Set.of());
             for (Run other : input.runs()) {
                 if (other.userId().equals(input.viewerId()) || !other.active()) continue;
-                List<File> theirFiles = filesByRun.getOrDefault(new RunOwner(other.id(), other.userId()), List.of());
-                Set<String> overlap = new LinkedHashSet<>(theirFiles.stream().map(f -> dir(f.relativePath())).toList());
+                RunOwner otherOwner = new RunOwner(other.id(), other.userId());
+                List<File> theirFiles = filesByRun.getOrDefault(otherOwner, List.of());
+                Set<String> overlap = new LinkedHashSet<>(dirsByRun.getOrDefault(otherOwner, Set.of()));
                 overlap.retainAll(myDirs);
                 double similarity = my.title() != null && other.title() != null ? TitleSimilarity.score(my.title(), other.title()) : 0;
                 boolean similar = similarity >= 0.25;
