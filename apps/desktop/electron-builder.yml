@@ -7,6 +7,9 @@ directories:
   output: ../../release
 files:
   - out/**
+# 플랫폼별 files(win·mac)에도 out/**를 다시 적는다. 위 목록은 따로 처리되고, 플랫폼별 목록에 제외 규칙(!…)만 있으면
+# electron-builder가 그 목록에 앱 폴더 전체(**/*)를 넣어서 소스·테스트까지 app.asar에 들어간다(0.4.3까지의 맥 앱).
+# 점검: Windows는 e2e/package-check.mjs, macOS는 e2e/asar-contents.mjs(demo-mac.yml).
 asar: true
 # node-pty·@parcel/watcher는 N-API 미리 빌드된 바이너리를 쓴다(스파이크 #20: Electron 45에서 그대로 동작). 소스 재빌드(컴파일러 필요)를 하지 않는다.
 npmRebuild: false
@@ -47,6 +50,7 @@ win:
   # 빌드용 conpty 원본(third_party). 실행에는 prebuilds/win32-x64의 .node와 conpty/(conpty.dll·OpenConsole.exe)만 쓴다.
   # 넣으면 설치 크기만 약 25MB 커진다.
   files:
+    - out/**
     - "!**/node_modules/node-pty/prebuilds/win32-arm64/**"
     - "!**/node_modules/node-pty/prebuilds/darwin-*/**"
     - "!**/node_modules/node-pty/prebuilds/linux-*/**"
@@ -70,6 +74,7 @@ mac:
   hardenedRuntime: false
   # Windows용 node-pty 파일(conpty·winpty의 exe·dll)은 맥 앱에 넣지 않는다.
   files:
+    - out/**
     - "!**/node_modules/node-pty/prebuilds/win32-*/**"
     - "!**/node_modules/node-pty/prebuilds/linux-*/**"
     - "!**/node_modules/node-pty/third_party/**"

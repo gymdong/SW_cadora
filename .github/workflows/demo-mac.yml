@@ -78,6 +78,10 @@ jobs:
           ditto -x -k "$zip" "$RUNNER_TEMP/unz"
           ls "$RUNNER_TEMP/unz"
 
+      # 앱에는 빌드 결과(out/)·package.json·네이티브 의존성만 들어가야 한다(소스·테스트·개발용 파일 없음).
+      - name: app.asar contents
+        run: node apps/desktop/e2e/asar-contents.mjs "$RUNNER_TEMP/unz/Cadora.app/Contents/Resources/app.asar"
+
       - name: Signature and architecture
         run: |
           app="$RUNNER_TEMP/unz/Cadora.app"
