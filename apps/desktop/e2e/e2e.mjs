@@ -114,7 +114,9 @@ try {
   if (!c) throw new Error('no app');
   await waitFor(() => c.evaluate(`!!(window.CadoraReal && window.CadoraReal.state.info)`), 10000);
   const info = await c.evaluate(`window.cadora.runtime.info()`);
-  check('런타임 정보', info && info.agentRuntime === 'pty' && info.watcher === '@parcel/watcher', info);
+  // 0.5.0: Herdr를 함께 넣었으면 herdr, 없으면(CI·개발 환경에서 내려받지 않음) 이유와 함께 pty다.
+  const runtimeOk = info && (info.agentRuntime === 'herdr' ? info.herdr?.available === true : info.agentRuntime === 'pty' && !!info.herdr?.error);
+  check('런타임 정보', runtimeOk && info.watcher === '@parcel/watcher', info);
   // 첫 화면은 로그인 화면이다. 이 점검은 "로그인 없이 이 PC 기능만 쓰기"로 들어간다(로그인은 auth-e2e.mjs).
   await waitFor(() => c.evaluate(`!!document.querySelector('[data-act="real-skip-login"]')`), 10000);
   await c.evaluate(`document.querySelector('[data-act="real-skip-login"]').click(), true`);
