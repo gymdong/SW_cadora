@@ -4,11 +4,16 @@ import type { SharedConfig } from '@cadora/protocol';
 
 const initial = (): SharedConfig => ({ repo: null, scripts: [], pinnedTabs: [], materials: [], services: [], aiRules: null, secrets: [], watch: { extraIgnore: [] } });
 const changed = (): SharedConfig => ({ ...initial(), scripts: [{ id: 'dev', name: 'dev', command: 'npm run dev', autoStart: true, requiresApproval: true }], pinnedTabs: [{ id: 'docs', title: 'Docs', url: 'https://example.com' }] });
+const memoryStore = () => {
+  const data = new Map<string, unknown>();
+  const key = (account: string, workspace: string) => JSON.stringify([account, workspace]);
+  return { load: (a: string, w: string) => data.get(key(a, w)) ?? null, save: (a: string, w: string, value: unknown) => { data.set(key(a, w), structuredClone(value)); }, remove: (a: string, w: string) => { data.delete(key(a, w)); } };
+};
 
 describe('shared configuration plans', () => {
   it('applies safe changes without running unapproved changes and retries only unfinished work', async () => {
     const adapter = { currentTargetVersion: vi.fn().mockResolvedValue(2), applySection: vi.fn().mockResolvedValue(undefined), markApplied: vi.fn().mockResolvedValue(undefined) };
-    const planner = new ConfigPlanner(adapter);
+    const planner = new ConfigPlanner(adapter, 'account', memoryStore());
     const changes = planner.stage('local', 2, initial(), changed());
     const script = changes.find((item) => item.path === 'scripts')!;
     expect(script.requiresApproval).toBe(true);
@@ -21,7 +26,7 @@ describe('shared configuration plans', () => {
   });
   it('rejects foreign, duplicate and stale approvals without touching the adapter', async () => {
     const adapter = { currentTargetVersion: vi.fn().mockResolvedValue(3), applySection: vi.fn(), markApplied: vi.fn() };
-    const planner = new ConfigPlanner(adapter);
+    const planner = new ConfigPlanner(adapter, 'account', memoryStore());
     const old = planner.stage('one', 2, initial(), changed());
     const id = old.find((item) => item.requiresApproval)!.id;
     planner.stage('two', 2, initial(), changed());
@@ -35,13 +40,29 @@ describe('shared configuration plans', () => {
   });
   it('reports failed operations and never marks a partially applied version', async () => {
     const adapter = { currentTargetVersion: vi.fn().mockResolvedValue(2), applySection: vi.fn().mockRejectedValueOnce(new Error('disk')).mockResolvedValue(undefined), markApplied: vi.fn() };
-    const planner = new ConfigPlanner(adapter);
+    const store = memoryStore();
+    const planner = new ConfigPlanner(adapter, 'account', store);
     const changes = planner.stage('local', 2, initial(), changed());
     const id = changes.find((item) => item.requiresApproval)!.id;
-    expect(await planner.apply('local', 2, [id])).toEqual([{ path: 'scripts', status: 'failed' }, { path: 'pinnedTabs', status: 'done' }]);
+    expect(await planner.apply('local', 2, [id])).toEqual([{ path: 'scripts', status: 'failed' }]);
     expect(adapter.markApplied).not.toHaveBeenCalled();
-    await planner.apply('local', 2, [id]);
-    expect(adapter.applySection).toHaveBeenCalledTimes(3);
+    await expect(planner.apply('local', 2, [id])).rejects.toThrow('recovery_required');
+    expect(() => new ConfigPlanner(adapter, 'account', store).restore('local')).toThrow('recovery_required');
+    expect(adapter.applySection).toHaveBeenCalledTimes(1);
+  });
+  it('restores pending approvals for the same account and workspace only', async () => {
+    const adapter = { currentTargetVersion: vi.fn().mockResolvedValue(2), applySection: vi.fn().mockResolvedValue(undefined), markApplied: vi.fn() };
+    const store = memoryStore();
+    const changes = new ConfigPlanner(adapter, 'a', store).stage('local', 2, initial(), changed());
+    expect(new ConfigPlanner(adapter, 'b', store).restore('local')).toEqual([]);
+    const resumed = new ConfigPlanner(adapter, 'a', store);
+    expect(resumed.restore('other')).toEqual([]);
+    expect(resumed.restore('local')).toEqual(changes);
+    await resumed.apply('local', 2, []);
+    const resumedAgain = new ConfigPlanner(adapter, 'a', store);
+    resumedAgain.restore('local');
+    await resumedAgain.apply('local', 2, [changes.find((item) => item.requiresApproval)!.id]);
+    expect(adapter.applySection).toHaveBeenCalledTimes(2);
     expect(adapter.markApplied).toHaveBeenCalledWith('local', 2);
   });
 });
