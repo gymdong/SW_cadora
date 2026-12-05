@@ -1,7 +1,15 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+const failure = vi.hoisted(() => ({ rename: false }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const original = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...original, rename: async (...args: Parameters<typeof original.rename>) => {
+    if (failure.rename) { failure.rename = false; throw new Error('simulated rename failure'); }
+    return original.rename(...args);
+  } };
+});
 import { WorkspaceStore } from './store';
 
 const dirs: string[] = [];
@@ -9,6 +17,31 @@ afterEach(async () => { await Promise.all(dirs.splice(0).map(d => rm(d, { recurs
 async function setup() { const dir = await mkdtemp(join(tmpdir(), 'cadora-test-')); dirs.push(dir); return join(dir, 'workspaces.json'); }
 const input = { name: 'A', type: 'CUSTOM', settings: { localPath: 'C:\\work', downloadDir: 'C:\\work\\자료', partition: '', privateTabs: [], env: [], aiScope: { tabs: false, files: false, terminal: false } } };
 describe('WorkspaceStore', () => {
+  it('serializes concurrent instances for the same file without losing private settings or links', async () => {
+    const file = await setup(); const dir = dirname(file); const first = new WorkspaceStore(file); const second = new WorkspaceStore(join(dir, '.', 'workspaces.json'));
+    const personal = await first.create(input);
+    const [teamA, teamB, duplicate] = await Promise.all([
+      first.linkTeam({ remoteId: 'team-a', name: 'A', type: 'CUSTOM', localPath: dir }),
+      second.linkTeam({ remoteId: 'team-b', name: 'B', type: 'CUSTOM', localPath: dir }),
+      second.linkTeam({ remoteId: 'team-a', name: 'ignored', type: 'CUSTOM', localPath: dir }),
+      first.update(personal.id, { settings: { privateTabs: [{ id: 'private', title: 'private', url: 'https://example.com' }] } }),
+    ]);
+    expect(duplicate.id).toBe(teamA.id); expect(teamA.id).not.toBe(teamB.id);
+    const reopened = new WorkspaceStore(file); const saved = await reopened.list();
+    expect(saved).toHaveLength(3); expect(saved.find(ws => ws.id === personal.id)?.settings.privateTabs[0]?.id).toBe('private');
+    expect((await reopened.findTeam('team-a'))?.id).toBe(teamA.id); expect((await reopened.findTeam('team-b'))?.id).toBe(teamB.id);
+  });
+  it('keeps previous data and clears temporary files after a failed save, then retries', async () => {
+    const file = await setup(); const dir = dirname(file); const first = new WorkspaceStore(file); const second = new WorkspaceStore(file);
+    const personal = await first.create(input); const before = await readFile(file, 'utf8');
+    failure.rename = true;
+    await expect(first.linkTeam({ remoteId: 'team-a', name: 'Team', type: 'CUSTOM', localPath: dir })).rejects.toThrow('simulated rename failure');
+    expect(await readFile(file, 'utf8')).toBe(before);
+    expect((await readdir(dir)).filter(name => name.endsWith('.tmp'))).toEqual([]);
+    const linked = await second.linkTeam({ remoteId: 'team-a', name: 'Team', type: 'CUSTOM', localPath: dir });
+    expect((await new WorkspaceStore(file).list()).map(ws => ws.id)).toEqual([personal.id, linked.id]);
+    expect(JSON.parse(before).workspaces[0]).toEqual((await first.list())[0]);
+  });
   it('links and finds a team once across concurrent calls and restart without replacing its private layer', async () => {
     const file = await setup(); const localPath = dirname(file); const store = new WorkspaceStore(file);
     const personal = await store.create(input);

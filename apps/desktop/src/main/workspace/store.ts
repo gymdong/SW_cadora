@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, normalize } from 'node:path';
+import { dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 import { z } from 'zod';
 import { sharedConfigSchema, workspaceNameSchema, type LocalWorkspace } from '@cadora/protocol';
 
@@ -26,8 +26,9 @@ const remoteIdInput = z.string().min(1).max(256).refine(value => value.trim() ==
 const teamInput = z.strictObject({ remoteId: remoteIdInput, name, type, localPath: z.string().min(1).refine(value => value.trim().length > 0 && !value.includes('\0') && isAbsolute(value)) });
 
 export class WorkspaceStore {
-  private queue: Promise<unknown> = Promise.resolve();
-  constructor(private readonly file: string) {}
+  private static readonly queues = new Map<string, Promise<void>>();
+  private readonly file: string;
+  constructor(file: string) { this.file = resolve(file); }
   private async read(): Promise<LocalWorkspace[]> {
     try { return database.parse(JSON.parse(await readFile(this.file, 'utf8'))).workspaces; }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
@@ -40,7 +41,11 @@ export class WorkspaceStore {
     finally { await unlink(temp).catch(() => undefined); }
   }
   private run<T>(fn: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(fn); this.queue = next.catch(() => undefined); return next;
+    const next = (WorkspaceStore.queues.get(this.file) ?? Promise.resolve()).then(fn);
+    const tail = next.then(() => undefined, () => undefined);
+    WorkspaceStore.queues.set(this.file, tail);
+    void tail.then(() => { if (WorkspaceStore.queues.get(this.file) === tail) WorkspaceStore.queues.delete(this.file); });
+    return next;
   }
   list(): Promise<LocalWorkspace[]> { return this.run(() => this.read()); }
   /** Main-process boundary for #49 after the server has accepted the invitation. */
