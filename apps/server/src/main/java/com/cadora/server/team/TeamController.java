@@ -3,6 +3,7 @@ package com.cadora.server.team;
 import com.cadora.server.auth.TokenService;
 import com.cadora.server.protocol.ConfigValidator;
 import com.cadora.server.protocol.DomainValidator;
+import com.cadora.server.protocol.InputRules;
 import com.cadora.server.rules.PrivacyCheck;
 import io.github.thibaultmeyer.cuid.CUID;
 import java.nio.charset.StandardCharsets;
@@ -43,7 +44,11 @@ public class TeamController {
     record Preview(String workspaceName, String inviterName, String role, String expiresAt) {}
     record Invitation(String id, String code, String url, String expiresAt) {}
     record Accepted(Workspace workspace, Snapshot config) {}
-    record StoredInvite(String id, String workspace, String role, String acceptedBy, LocalDateTime expires, LocalDateTime revoked) {}
+    record StoredInvite(String id, String workspace, String role, String acceptedBy, LocalDateTime expires, LocalDateTime revoked, String createdBy) {}
+    /** 초대 유효 기간 상한(30일). */
+    static final int MAX_INVITE_HOURS = 720;
+    /** 온보딩 상태 JSON 상한. 본문 1 MiB 상한보다 작게 잡아 멤버 행이 커지지 않게 한다. */
+    private static final int MAX_ONBOARDING_CHARS = 64 * 1024;
     static class Failure extends RuntimeException {
         final HttpStatus status; final String code; final Map<String, Object> details;
         Failure(HttpStatus status, String code) { this(status, code, Map.of()); }
@@ -72,7 +77,7 @@ public class TeamController {
     private static String id() { return CUID.randomCUID1().toString(); }
     private static String string(JsonNode n, String key) { if (n==null || !n.isObject() || !n.has(key) || !n.get(key).isString()) throw bad(); return n.get(key).asString(); }
     private static void fields(JsonNode n, Set<String> required, Set<String> allowed) { if(n==null || !n.isObject() || !n.propertyNames().containsAll(required) || !allowed.containsAll(n.propertyNames())) throw bad(); }
-    private static String name(JsonNode n) { String s=string(n,"name").replaceAll("^[\\p{Z}\\s\\uFEFF]+|[\\p{Z}\\s\\uFEFF]+$", ""); if (s.isEmpty() || s.codePointCount(0,s.length())>100) throw bad(); return s; }
+    private static String name(JsonNode n) { String s=InputRules.text(string(n,"name"),100); if (s==null) throw bad(); return s; }
     private static String time(LocalDateTime t) { return t.toInstant(ZoneOffset.UTC).toString(); }
     private Workspace workspace(String id, boolean lock) {
         var rows=db.query("SELECT id,name,type,config_version,discord_url FROM workspaces WHERE id=?"+(lock?" FOR UPDATE":""),(r,n)->new Workspace(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),r.getString(5)),id);
@@ -80,7 +85,7 @@ public class TeamController {
     }
     private String role(String ws,String user) {
         var rows=db.query("SELECT role FROM memberships WHERE workspace_id=? AND user_id=?",(r,n)->r.getString(1),ws,user);
-        if(rows.isEmpty()) throw forbidden(); return rows.getFirst();
+        if(rows.isEmpty()) throw missing(); return rows.getFirst();
     }
     private void leader(String ws,String user) { if(!role(ws,user).equals("LEADER")) throw forbidden(); }
     private static Detail detail(Workspace w,String role) { return new Detail(w.id,w.name,w.type,w.configVersion,w.discordUrl,role); }
@@ -106,11 +111,11 @@ public class TeamController {
     Detail get(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws) {String user=user(auth); Workspace w=workspace(ws,false); return detail(w,role(ws,user));}
     @PatchMapping("/workspaces/{ws}")
     Workspace patch(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@RequestBody JsonNode input) {
-        String user=user(auth); fields(input,Set.of(),Set.of("name","discordUrl")); if(input.isEmpty()) throw bad();
+        String user=user(auth); role(ws,user); fields(input,Set.of(),Set.of("name","discordUrl")); if(input.isEmpty()) throw bad();
         String name=input.has("name")?name(input):null;
         if(input.has("discordUrl") && !(input.get("discordUrl").isNull() || input.get("discordUrl").isString())) throw bad();
         String url=input.has("discordUrl")&&!input.get("discordUrl").isNull()?input.get("discordUrl").asString():null;
-        if(url!=null && !ConfigValidator.safeUrl(input.get("discordUrl"))) throw bad();
+        if(url!=null && !ConfigValidator.webUrl(input.get("discordUrl"))) throw bad();
         return tx.execute(s->{workspace(ws,true); leader(ws,user); if(name!=null) db.update("UPDATE workspaces SET name=? WHERE id=?",name,ws); if(input.has("discordUrl")) db.update("UPDATE workspaces SET discord_url=? WHERE id=?",url,ws); return workspace(ws,false);});
     }
     @DeleteMapping("/workspaces/{ws}")
@@ -127,6 +132,7 @@ public class TeamController {
         String user=user(auth); if(role(ws,user).equals("VIEWER")) throw forbidden();
         return db.query("SELECT m.user_id,u.display_name,m.role,m.applied_version,m.onboarding FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? ORDER BY m.user_id",(r,n)->memberRow(r),ws);
     }
+    private void revokeInvitesBy(String ws,String user) {db.update("UPDATE invites SET revoked_at=UTC_TIMESTAMP(6) WHERE workspace_id=? AND created_by=? AND accepted_by IS NULL AND revoked_at IS NULL",ws,user);}
     private void protectLast(String ws,String target,String next) {
         Member m=member(ws,target);
         if(m.role.equals("LEADER") && !"LEADER".equals(next) && db.queryForObject("SELECT COUNT(*) FROM memberships WHERE workspace_id=? AND role='LEADER'",Integer.class,ws)==1) throw new Failure(HttpStatus.CONFLICT,"last_leader");
@@ -134,11 +140,11 @@ public class TeamController {
     @PatchMapping("/workspaces/{ws}/members/{target}")
     Member changeRole(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@PathVariable String target,@RequestBody JsonNode input) {
         String user=user(auth); fields(input,Set.of("role"),Set.of("role")); String next=string(input,"role"); if(!ROLES.contains(next)) throw bad();
-        return tx.execute(s->{workspace(ws,true);leader(ws,user);protectLast(ws,target,next);db.update("UPDATE memberships SET role=? WHERE workspace_id=? AND user_id=?",next,ws,target);return member(ws,target);});
+        return tx.execute(s->{workspace(ws,true);leader(ws,user);protectLast(ws,target,next);db.update("UPDATE memberships SET role=? WHERE workspace_id=? AND user_id=?",next,ws,target);if(!next.equals("LEADER"))revokeInvitesBy(ws,target);return member(ws,target);});
     }
     @DeleteMapping("/workspaces/{ws}/members/{target}")
     ResponseEntity<?> removeMember(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@PathVariable String target) {
-        String user=user(auth); tx.executeWithoutResult(s->{workspace(ws,true); if(!user.equals(target)) leader(ws,user); else role(ws,user); protectLast(ws,target,null); db.update("DELETE FROM memberships WHERE workspace_id=? AND user_id=?",ws,target);}); return ResponseEntity.noContent().build();
+        String user=user(auth); tx.executeWithoutResult(s->{workspace(ws,true); if(!user.equals(target)) leader(ws,user); else role(ws,user); protectLast(ws,target,null); db.update("DELETE FROM memberships WHERE workspace_id=? AND user_id=?",ws,target);revokeInvitesBy(ws,target);}); return ResponseEntity.noContent().build();
     }
     @GetMapping("/workspaces/{ws}/members/me/privacy")
     Map<String,Boolean> privacy(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws) {String user=user(auth);role(ws,user);return Map.of("shareTaskTitle",db.queryForObject("SELECT share_task_title FROM memberships WHERE workspace_id=? AND user_id=?",Boolean.class,ws,user));}
@@ -172,7 +178,7 @@ public class TeamController {
     }
     @PutMapping("/workspaces/{ws}/config")
     Map<String,Integer> putConfig(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@RequestBody JsonNode input) {
-        String user=user(auth);fields(input,Set.of("baseVersion","config","summary"),Set.of("baseVersion","config","summary"));config(input.get("config"));
+        String user=user(auth);role(ws,user);fields(input,Set.of("baseVersion","config","summary"),Set.of("baseVersion","config","summary"));config(input.get("config"));
         JsonNode base=input.get("baseVersion"); if(!base.isIntegralNumber() || !base.canConvertToInt() || base.asInt()<0) throw bad();
         String summary=string(input,"summary"); if(summary.length()>1000 || PrivacyCheck.check(summary).stream().anyMatch(r->!r.ok())) throw bad();
         return tx.execute(s->{Workspace w=workspace(ws,true);leader(ws,user);if(base.asInt()!=w.configVersion)throw new Failure(HttpStatus.CONFLICT,"config_conflict",Map.of("current",w.configVersion));
@@ -181,10 +187,10 @@ public class TeamController {
     }
     @PutMapping("/workspaces/{ws}/members/me/sync")
     ResponseEntity<?> sync(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@RequestBody JsonNode input) {
-        String user=user(auth);fields(input,Set.of("appliedVersion","onboarding"),Set.of("appliedVersion","onboarding"));JsonNode version=input.get("appliedVersion");
+        String user=user(auth);role(ws,user);fields(input,Set.of("appliedVersion","onboarding"),Set.of("appliedVersion","onboarding"));JsonNode version=input.get("appliedVersion");
         if(!version.isIntegralNumber() || !version.canConvertToInt() || version.asInt()<0 || input.get("onboarding").isNull()) throw bad();
         ObjectNode sample=json.createObjectNode();sample.put("userId",user);sample.put("displayName","");sample.put("role","MEMBER");sample.put("appliedVersion",version.asInt());sample.set("onboarding",input.get("onboarding"));sample.put("online",false);
-        if(!DomainValidator.member(sample) || PrivacyCheck.check(input.get("onboarding")).stream().anyMatch(r->!r.ok()))throw bad();
+        if(!DomainValidator.member(sample) || json.writeValueAsString(input.get("onboarding")).length()>MAX_ONBOARDING_CHARS || PrivacyCheck.check(input.get("onboarding")).stream().anyMatch(r->!r.ok()))throw bad();
         tx.executeWithoutResult(s->{Workspace w=workspace(ws,true);role(ws,user);int v=version.asInt();if(v>w.configVersion || (v>0 && db.queryForObject("SELECT COUNT(*) FROM config_versions WHERE workspace_id=? AND version=?",Integer.class,ws,v)==0))throw bad();
             db.update("UPDATE memberships SET applied_version=?,onboarding=? WHERE workspace_id=? AND user_id=?",v,json.writeValueAsString(input.get("onboarding")),ws,user);});
         return ResponseEntity.noContent().build();
@@ -192,7 +198,7 @@ public class TeamController {
     @PostMapping("/workspaces/{ws}/invites")
     ResponseEntity<?> invite(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws,@RequestBody JsonNode input) {
         String user=user(auth);fields(input,Set.of("role","expiresInHours"),Set.of("role","expiresInHours"));String inviteRole=string(input,"role");JsonNode hours=input.get("expiresInHours");
-        if(!Set.of("MEMBER","VIEWER").contains(inviteRole)||!hours.isIntegralNumber()||!hours.canConvertToInt()||hours.asInt()<1 || hours.asInt()>java.time.Duration.between(LocalDateTime.now(ZoneOffset.UTC),LocalDateTime.of(9999,12,31,23,59,59)).toHours())throw bad();
+        if(!Set.of("MEMBER","VIEWER").contains(inviteRole)||!hours.isIntegralNumber()||!hours.canConvertToInt()||hours.asInt()<1 || hours.asInt()>MAX_INVITE_HOURS)throw bad();
         Invitation invite=tx.execute(s->{workspace(ws,true);leader(ws,user);String id=id(),code=tokens.newRefreshToken();LocalDateTime expires=LocalDateTime.now(ZoneOffset.UTC).plusHours(hours.asInt());
             db.update("INSERT INTO invites(id,workspace_id,code_hash,role,created_by,created_at,expires_at) VALUES(?,?,?,?,?,UTC_TIMESTAMP(6),?)",id,ws,TokenService.hashRefreshToken(code),inviteRole,user,expires);
             return new Invitation(id,code,"cadora://invite/"+code,time(expires));});return ResponseEntity.status(HttpStatus.CREATED).body(invite);
@@ -200,10 +206,10 @@ public class TeamController {
     @GetMapping("/workspaces/{ws}/invites")
     List<Invite> invites(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String ws) {String user=user(auth);leader(ws,user);return db.query("SELECT id,role,expires_at FROM invites WHERE workspace_id=? AND accepted_by IS NULL AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(6) ORDER BY created_at",(r,n)->new Invite(r.getString(1),r.getString(2),time(r.getObject(3,LocalDateTime.class))),ws);}
     private StoredInvite findInvite(String code,boolean lock) {
-        if(code==null||code.isBlank())throw missing();var rows=db.query("SELECT id,workspace_id,role,accepted_by,expires_at,revoked_at FROM invites WHERE code_hash=?"+(lock?" FOR UPDATE":""),(r,n)->new StoredInvite(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getObject(5,LocalDateTime.class),r.getObject(6,LocalDateTime.class)),TokenService.hashRefreshToken(code));
+        if(code==null||code.isBlank())throw missing();var rows=db.query("SELECT id,workspace_id,role,accepted_by,expires_at,revoked_at,created_by FROM invites WHERE code_hash=?"+(lock?" FOR UPDATE":""),(r,n)->new StoredInvite(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getObject(5,LocalDateTime.class),r.getObject(6,LocalDateTime.class),r.getString(7)),TokenService.hashRefreshToken(code));
         if(rows.isEmpty())throw missing();return rows.getFirst();
     }
-    private void valid(StoredInvite i) {if(i.revoked!=null || !i.expires.isAfter(LocalDateTime.now(ZoneOffset.UTC)))throw new Failure(HttpStatus.GONE,"invite_expired");}
+    private void valid(StoredInvite i) {if(i.revoked!=null || !i.expires.isAfter(LocalDateTime.now(ZoneOffset.UTC)) || db.queryForObject("SELECT COUNT(*) FROM memberships WHERE workspace_id=? AND user_id=? AND role='LEADER'",Integer.class,i.workspace,i.createdBy)==0)throw new Failure(HttpStatus.GONE,"invite_expired");}
     @GetMapping("/invites/{code}")
     Preview preview(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String code) {
         user(auth);StoredInvite invite=findInvite(code,false);valid(invite);
@@ -211,7 +217,8 @@ public class TeamController {
     }
     @DeleteMapping("/invites/{inviteId}")
     ResponseEntity<?> revoke(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String inviteId) {
-        String user=user(auth);tx.executeWithoutResult(s->{var ws=db.query("SELECT workspace_id FROM invites WHERE id=?",(r,n)->r.getString(1),inviteId);if(ws.isEmpty())throw missing();workspace(ws.getFirst(),true);leader(ws.getFirst(),user);if(db.update("UPDATE invites SET revoked_at=COALESCE(revoked_at,UTC_TIMESTAMP(6)) WHERE id=?",inviteId)==0)throw missing();});return ResponseEntity.noContent().build();
+        String user=user(auth);var found=db.query("SELECT workspace_id FROM invites WHERE id=?",(r,n)->r.getString(1),inviteId);if(found.isEmpty())throw missing();String ws=found.getFirst();
+        tx.executeWithoutResult(s->{workspace(ws,true);leader(ws,user);if(db.update("UPDATE invites SET revoked_at=COALESCE(revoked_at,UTC_TIMESTAMP(6)) WHERE id=? AND workspace_id=?",inviteId,ws)==0)throw missing();});return ResponseEntity.noContent().build();
     }
     @PostMapping("/invites/{code}/accept")
     Accepted accept(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable String code,@RequestBody JsonNode input) {

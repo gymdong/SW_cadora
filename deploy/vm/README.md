@@ -60,6 +60,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'content-type: application/j
 2. Homepage URL과 Authorization callback URL에 VM 웹 주소를 넣는다. Device Flow는 callback을 쓰지 않는다.
 3. 앱을 만든 뒤 **Enable Device Flow**를 켠다.
 4. Client ID만 `.env`의 `CADORA_AUTH_GITHUB_CLIENT_ID`에 넣고 `docker compose up -d`로 반영한다.
+5. 로그인을 켤 때 `.env`의 `CADORA_AUTH_ALLOWED_GITHUB_IDS`에 팀원 GitHub 숫자 ID(쉼표 구분)를 함께 넣는다. 비우면 GitHub 계정이 있는 누구나 로그인한다. 숫자 ID는 공개 정보이며 `gh api users/<로그인 이름> --jq .id`로 확인한다. 목록에서 뺀 계정은 다음 토큰 갱신(최대 15분) 때 로그인이 끊긴다.
 
 Client secret은 만들거나 넣지 않는다. Device Flow는 secret 없이 동작한다.
 

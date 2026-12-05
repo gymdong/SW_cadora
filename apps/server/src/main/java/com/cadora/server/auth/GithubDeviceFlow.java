@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import tools.jackson.databind.JsonNode;
@@ -25,13 +26,20 @@ final class GithubDeviceFlow {
     private final Map<String,State> states=new ConcurrentHashMap<>();
     GithubDeviceFlow(String clientId,Provider provider,Clock clock){this.clientId=clientId;this.provider=provider;this.clock=clock;}
     static final class Unavailable extends RuntimeException {}
+    /** Client ID가 없어 로그인을 시작할 수 없다(일시 장애와 구분해 안내한다). */
+    static final class NotConfigured extends RuntimeException {}
+    /** 기기 코드 상태 보관 상한. 가득 차면 가장 먼저 만료될 항목부터 비운다. */
+    static final int MAX_STATES=10000;
+    /** GitHub 표시 이름 상한(코드 포인트). */
+    static final int MAX_DISPLAY_NAME=100;
+    boolean configured() {return !clientId.isBlank();}
     Device start() {
-        if(clientId.isBlank())throw new Unavailable();
+        if(clientId.isBlank())throw new NotConfigured();
         try {
             JsonNode n=provider.device(clientId);String code=text(n,"device_code"),userCode=text(n,"user_code"),uri=text(n,"verification_uri");int interval=positive(n,"interval"),expires=positive(n,"expires_in");
             if(!uri.equals("https://github.com/login/device"))throw new IllegalArgumentException();
             Instant now=clock.instant();states.entrySet().removeIf(e->!e.getValue().expires.isAfter(now));
-            if(states.size()>=10000)throw new IllegalArgumentException();
+            for(int i=0;i<3 && states.size()>=MAX_STATES;i++)states.entrySet().stream().min(Comparator.comparing(e->e.getValue().expires)).ifPresent(e->states.remove(e.getKey(),e.getValue()));
             states.put(TokenService.hashRefreshToken(code),new State(now,interval,expires));return new Device(code,userCode,uri,interval,expires);
         } catch(Exception e){throw new Unavailable();}
     }
@@ -58,10 +66,11 @@ final class GithubDeviceFlow {
                 String login=text(u,"login"),display=u.has("name")&&u.get("name").isString()&&!u.get("name").asString().isBlank()?u.get("name").asString():login;
                 String avatar=u.has("avatar_url")&&u.get("avatar_url").isString()?u.get("avatar_url").asString():null;
                 if(avatar!=null && (avatar.length()>2048 || !avatar.startsWith("https://")))throw new Unavailable();
-                states.remove(hash,state);return new Poll("success",new Identity(githubId.asString(),display,avatar),0);
+                states.remove(hash,state);return new Poll("success",new Identity(githubId.asString(),clamp(display,MAX_DISPLAY_NAME),avatar),0);
             } catch(Exception e){throw new Unavailable();}
         }
     }
+    static String clamp(String value,int maxCodePoints) {return value.codePointCount(0,value.length())<=maxCodePoints?value:value.substring(0,value.offsetByCodePoints(0,maxCodePoints));}
     private static String text(JsonNode n,String field) {if(n==null || !n.has(field) || !n.get(field).isString() || n.get(field).asString().isBlank())throw new IllegalArgumentException();return n.get(field).asString();}
     private static int positive(JsonNode n,String field){if(n==null || !n.has(field) || !n.get(field).isIntegralNumber() || !n.get(field).canConvertToInt() || n.get(field).asInt()<=0)throw new IllegalArgumentException();return n.get(field).asInt();}
     static final class HttpProvider implements Provider {

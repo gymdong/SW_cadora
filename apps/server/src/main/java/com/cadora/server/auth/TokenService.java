@@ -29,8 +29,13 @@ import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 
-/** 액세스 토큰은 15분 유효하며 갱신 토큰 원문은 호출자에게만 반환한다. */
+/**
+ * 액세스 토큰은 15분 유효하며 갱신 토큰 원문은 호출자에게만 반환한다.
+ * 로그인으로 발급한 토큰에는 세션 계열 ID(sid)를 넣어, 로그아웃·재사용 감지로 계열이 폐기되면
+ * SessionRevocationFilter가 남은 유효 기간과 상관없이 바로 거부한다.
+ */
 public final class TokenService {
+    public record Principal(String userId, String sessionId) {}
     private static final String ISSUER = "cadora";
     private final JwtEncoder encoder;
     private final JwtDecoder decoder;
@@ -53,17 +58,26 @@ public final class TokenService {
         this.decoder = jwtDecoder;
     }
 
-    public String issueAccessToken(String userId) {
+    public String issueAccessToken(String userId) { return issueAccessToken(userId, null); }
+
+    public String issueAccessToken(String userId, String sessionId) {
         if (userId == null || userId.isBlank()) throw new IllegalArgumentException("user ID is required");
         Instant now = clock.instant();
-        JwtClaimsSet claims = JwtClaimsSet.builder().issuer(ISSUER).subject(userId).id(UUID.randomUUID().toString())
-            .issuedAt(now).expiresAt(now.plus(Duration.ofMinutes(15))).build();
+        JwtClaimsSet.Builder builder = JwtClaimsSet.builder().issuer(ISSUER).subject(userId).id(UUID.randomUUID().toString())
+            .issuedAt(now).expiresAt(now.plus(Duration.ofMinutes(15)));
+        if (sessionId != null && !sessionId.isBlank()) builder.claim("sid", sessionId);
+        JwtClaimsSet claims = builder.build();
         return encoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).type("JWT").build(), claims)).getTokenValue();
     }
 
     public String authenticate(String token) throws JwtException {
+        return verify(token).userId();
+    }
+
+    public Principal verify(String token) throws JwtException {
         Jwt jwt = decoder.decode(token);
-        return jwt.getSubject();
+        Object sid = jwt.getClaims().get("sid");
+        return new Principal(jwt.getSubject(), sid instanceof String value && !value.isBlank() ? value : null);
     }
 
     public String newRefreshToken() {

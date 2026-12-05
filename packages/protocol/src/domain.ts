@@ -17,13 +17,19 @@ export type Workspace = z.infer<typeof workspaceSchema>;
 export type Member = z.infer<typeof memberSchema>;
 
 export const safeUrlSchema = z.string().max(2048).refine((url) => !url.includes('\\') && ![...url].some((char) => char.codePointAt(0)! <= 32 || char.codePointAt(0) === 127) && !/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*@/.test(url));
-const linkSchema = z.strictObject({ id: z.string(), title: z.string(), url: safeUrlSchema });
+/** 고정 탭·자료·서비스·Discord 링크는 http(s) 주소만 받는다(서버 ConfigValidator와 같은 판정). */
+export const webUrlSchema = safeUrlSchema.refine((url) => /^https?:\/\/[^/?#]/i.test(url));
+/** 저장소는 http(s)·ssh·git URL 또는 git@host:path. 호스트·사용자는 영숫자로 시작해 '-' 옵션 주입을 막는다. */
+export const repoUrlSchema = safeUrlSchema.refine((url) => /^(?:(?:https?|ssh|git):\/\/[A-Za-z0-9[][\s\S]*|[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[\s\S]+)$/i.test(url));
+/** git 브랜치 이름 규칙(git check-ref-format)의 핵심만 검사한다. */
+export const branchNameSchema = z.string().max(255).refine((name) => ![...name].some((char) => char.codePointAt(0)! <= 32 || char.codePointAt(0) === 127) && /^(?!-)(?!\/)(?![\s\S]*(?:\.\.|\/\/|@\{|\/\.))(?![\s\S]*(?:\/|\.lock|\.)$)[^~^:?*[\\]{1,255}$/.test(name));
+const linkSchema = z.strictObject({ id: z.string(), title: z.string(), url: webUrlSchema });
 const uniqueBy = <T>(items: T[], key: (item: T) => string) => new Set(items.map(key)).size === items.length;
 export const sharedConfigSchema = z.strictObject({
-  repo: z.strictObject({ url: safeUrlSchema, baseBranch: z.string() }).nullable(),
+  repo: z.strictObject({ url: repoUrlSchema, baseBranch: branchNameSchema }).nullable(),
   scripts: z.array(z.strictObject({ id: z.string(), name: z.string(), command: z.string(), autoStart: z.boolean(), requiresApproval: z.boolean(), port: z.number().int().optional(), host: z.string().optional() })).refine((items) => uniqueBy(items, (item) => item.id)),
   pinnedTabs: z.array(linkSchema).refine((items) => uniqueBy(items, (item) => item.id)), materials: z.array(linkSchema).refine((items) => uniqueBy(items, (item) => item.id)),
-  services: z.array(z.strictObject({ id: z.string(), name: z.string(), url: safeUrlSchema })).refine((items) => uniqueBy(items, (item) => item.id)),
+  services: z.array(z.strictObject({ id: z.string(), name: z.string(), url: webUrlSchema })).refine((items) => uniqueBy(items, (item) => item.id)),
   aiRules: z.strictObject({ path: z.string(), content: z.string() }).nullable(),
   secrets: z.array(z.strictObject({ name: z.string() })).refine((items) => uniqueBy(items, (item) => item.name)),
   watch: z.strictObject({ extraIgnore: z.array(z.string()) }),

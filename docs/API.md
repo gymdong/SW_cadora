@@ -39,6 +39,14 @@ REST·WebSocket 계약은 이 문서와 공통 계약 사례를 기준으로 한
 | 410 | `cursor_expired` | 요청한 이벤트 커서 이후 이력의 일부가 보존 기간 만료로 삭제됨 |
 | 429 | `slow_down` | 기기 인증 polling 간격 초과 |
 | 422 | `privacy_violation` | 이벤트에 금지 필드가 섞임 (§2.3) |
+| 403 | `account_not_allowed` | 팀 서버 로그인 허용 목록에 없는 GitHub 계정 (§7.1) |
+| 405 | `method_not_allowed` | 경로가 지원하지 않는 HTTP 메서드 |
+| 406 | `not_acceptable` | 요청한 응답 형식(`Accept`)을 줄 수 없음 |
+| 413 | `payload_too_large` | 요청 본문이 1 MiB를 넘음 (§10.2) |
+| 415 | `unsupported_media_type` | JSON이 아닌 요청 본문 |
+| 429 | `rate_limited` | 기기 코드 발급 횟수 초과. `Retry-After` 헤더와 `details.retryAfterSeconds` |
+| 500 | `internal_error` | 예상하지 못한 서버 오류 |
+| 503 | `provider_unavailable` | 외부 인증 제공자 장애. Client ID가 설정되지 않았으면 `details.reason: "not_configured"` |
 
 ---
 
@@ -407,7 +415,7 @@ Claude Code ──(hook 명령 실행, stdin JSON)──▶ hook-relay.cjs ─�
 ```
 
 1. 에이전트를 실행할 때 데스크톱이 워크트리의 `.claude/settings.local.json`에 Cadora hook을 넣는다. 이 파일은 `.git/info/exclude`에 추가해 커밋되지 않게 한다.
-2. 에이전트 프로세스 환경변수로 `CADORA_HOOK_URL`, `CADORA_HOOK_TOKEN`(실행마다 새로 발급), `CADORA_RUN_ID`를 넣는다. hook 프로세스가 이 값을 물려받는지 스파이크 S3에서 확인한다.
+2. 에이전트 프로세스 환경변수로 `CADORA_HOOK_URL`, `CADORA_HOOK_TOKEN`(실행마다 새로 발급), `CADORA_RUN_ID`를 넣는다. hook 프로세스가 이 값을 물려받는지 스파이크 S3에서 확인한다. Windows에서는 `NoDefaultCurrentDirectoryInExePath=1`도 넣어 작업 폴더의 실행 파일이 PATH보다 먼저 실행되지 않게 한다. 워크스페이스 환경변수로 이 값들과 시스템 값(PATH 등)은 바꿀 수 없고, 프록시·인증서 변수는 사용자 환경에서 넘긴다.
 3. `hook-relay.cjs`는 stdin을 그대로 POST하고 **항상 0으로 종료**한다. Cadora가 꺼져 있어도 에이전트를 막지 않는다.
 
 ```json
@@ -440,12 +448,14 @@ Content-Type: application/json
 
 | Hook | 꺼내는 것 | 버리는 것 | 만드는 이벤트 |
 |---|---|---|---|
-| `SessionStart` | — | session_id, transcript_path, cwd | `agent_status(working, source: hook)` |
-| `UserPromptSubmit` | 시각만 | **prompt 전체**, session_id, cwd | `agent_activity(user_input)` |
+| `SessionStart` | `source`(시작 이유) | session_id, transcript_path, cwd | `agent_status(idle, source: hook)`. `source`가 `compact`(대화 압축 뒤)면 만들지 않음 |
+| `UserPromptSubmit` | 시각만 | **prompt 전체**, session_id, cwd | `agent_activity(user_input)`, `agent_status(working, source: hook)` |
 | `PostToolUse` (Edit/Write/MultiEdit) | `tool_input.file_path` → `core.toRelative` → `core.classify` | old_string, new_string, content, tool_response | `file_change(source: hook:PostToolUse)` (제외·민감 파일이면 없음) |
 | `Notification` | 알림 종류 | 메시지 원문 | `agent_status(waiting)` |
 | `Stop` | — | — | `agent_status(done)` |
-| `SessionEnd` | — | — | `agent_run(status: exited)` |
+| `SessionEnd` | — | — | 없음 (`/clear`·`/resume`으로 세션만 바뀔 때도 온다) |
+
+실행 종료 `agent_run(status: exited)`는 SessionEnd가 아니라 에이전트 프로세스가 실제로 끝날 때 보낸다.
 
 같은 파일 변경을 hook과 chokidar가 모두 잡으면 1초 안의 같은 `relativePath`는 hook 쪽만 보낸다.
 
@@ -489,10 +499,10 @@ Herdr 서버의 로컬 소켓(Windows는 named pipe)에 줄 단위 JSON으로 �
 
 | Herdr | hook / 프로세스 | Cadora `agent_status` | 화면 문구 |
 |---|---|---|---|
-| `working` | SessionStart, PostToolUse | `working` | 작업 중 |
+| `working` | UserPromptSubmit, PostToolUse | `working` | 작업 중 |
 | `blocked` | Notification | `waiting` | 내 확인 필요 |
 | `done` | Stop | `done` | 완료 (아직 안 봄) |
-| `idle` | Stop 이후 확인함 | `idle` | 대기 |
+| `idle` | SessionStart(`compact` 제외), Stop 이후 확인함 | `idle` | 대기 |
 | `unknown` | 프로세스만 살아 있음 | `unknown` | 상태 모름 (관찰 수준: 프로세스) |
 
 ### 5.4 PtyRuntime
@@ -591,16 +601,16 @@ Hook `Stop`은 `done`이다. 사용자 확인을 감지하면 `idle`, 새 작업
 
 | 요청 | 인증 | 요청 본문 | 성공 응답 | 추가 오류 |
 |---|---|---|---|---|
-| `POST /auth/github/device` | 불필요 | `{}` | 200 `{ deviceCode: string, userCode: string, verificationUri: string, interval: number, expiresIn: number }` | 인증 제공자 장애 시 503 |
-| `POST /auth/github/poll` | 불필요 | `{ deviceCode: string }` | 대기 202 `{ status: "pending" }`; 완료 200 `{ accessToken: string, refreshToken: string, user: User }` | §6.3 거부·만료·간격 초과 |
-| `POST /auth/refresh` | 불필요 | `{ refreshToken: string }` | 200 `{ accessToken: string, refreshToken: string }` | 유효하지 않거나 폐기된 토큰 401 |
-| `POST /auth/logout` | access token | `{ refreshToken: string }` | 204 | 본인 세션이 아닌 토큰 403; 유효하지 않은 토큰 401 |
+| `POST /auth/github/device` | 불필요 | `{}` | 200 `{ deviceCode: string, userCode: string, verificationUri: string, interval: number, expiresIn: number }` | 인증 제공자 장애 시 503; Client ID 미설정 시 503에 `details.reason: "not_configured"`; 기기 코드 발급은 요청자별 10분 20회·전체 10분 120회까지이며 넘으면 429 `rate_limited` |
+| `POST /auth/github/poll` | 불필요 | `{ deviceCode: string }` | 대기 202 `{ status: "pending" }`; 완료 200 `{ accessToken: string, refreshToken: string, user: User }` | §6.3 거부·만료·간격 초과; 로그인 허용 목록에 없는 계정 403 `account_not_allowed` |
+| `POST /auth/refresh` | 불필요 | `{ refreshToken: string }` | 200 `{ accessToken: string, refreshToken: string }` | 유효하지 않거나 폐기된 토큰 401; 로그인 허용 목록에서 빠진 계정 401 |
+| `POST /auth/logout` | access token | `{ refreshToken: string }` | 204 | 본인 세션이 아닌 토큰 403; 유효하지 않은 토큰 401. 로그아웃했거나 refresh token 재사용이 감지된 로그인 세션의 access token은 만료 전이라도 모든 API에서 401 |
 | `POST /auth/dev-login` | 불필요 | `{ displayName: string }` | 200 `{ accessToken: string, refreshToken: string, user: User }` | production에서는 404 |
 | `GET /me` | access token | 없음 | 200 `Me` | 공통 오류 |
 
 `interval`, `expiresIn`과 `details.retryAfterSeconds` 단위는 초다. Device Flow는 로그인된 Cadora 사용자와 무관한 사전 인증 단계다. 기기 코드·토큰은 로그에 남기지 않는다. access token은 §0의 15분, refresh token은 §6.3의 30일을 따른다.
 
-공통 오류는 §0의 `{ "error": { "code": string, "message": string, "details"?: object } }`다. 요청 JSON 형식 오류·누락된 필수 필드·허용하지 않은 열거값은 400 `invalid_request`; 인증 실패는 401 `unauthenticated`; 권한 실패는 403 `forbidden`; 자원이 없거나 이 API에서 숨기는 자원은 404 `not_found`다. JSON 필드 검증 실패 시 `details.fields`는 `{ path: string, message: string }[]`를 사용할 수 있으며 요청 원문은 포함하지 않는다. 예상하지 못한 서버 오류는 500 `internal_error`, 외부 인증 제공자 장애는 503 `provider_unavailable`로 반환한다.
+공통 오류는 §0의 `{ "error": { "code": string, "message": string, "details"?: object } }`다. 요청 JSON 형식 오류·누락된 필수 필드·허용하지 않은 열거값은 400 `invalid_request`; 인증 실패는 401 `unauthenticated`; 권한 실패는 403 `forbidden`; 자원이 없거나 이 API에서 숨기는 자원은 404 `not_found`다. 팀원이 아닌 사용자가 팀 자원을 요청하면 팀이 있어도 404 `not_found`다. JSON 필드 검증 실패 시 `details.fields`는 `{ path: string, message: string }[]`를 사용할 수 있으며 요청 원문은 포함하지 않는다. 예상하지 못한 서버 오류는 500 `internal_error`, 외부 인증 제공자 장애는 503 `provider_unavailable`로 반환한다.
 
 ```json
 {
@@ -642,7 +652,7 @@ Hook `Stop`은 `done`이다. 사용자 확인을 감지하면 `idle`, 새 작업
 | `GET /workspaces/:id/config/history?limit=20` | LEADER·MEMBER; 최신순 | 200 `ConfigHistoryItem[]` | 잘못된 limit 400 |
 | `PUT /workspaces/:id/config` | LEADER; `{ baseVersion: number, config: SharedConfig, summary: string }` | 200 `{ version: number }` | 현재 버전과 불일치 시 409 `config_conflict`, `details.current`에 현재 버전 |
 | `PUT /workspaces/:id/members/me/sync` | 본인; `{ appliedVersion: number, onboarding: Onboarding }` | 204 | 존재하지 않는 적용 버전이나 최신보다 큰 버전은 400 |
-| `POST /workspaces/:id/invites` | LEADER; `{ role: Role, expiresInHours: number }` | 201 `{ id: string, code: string, url: string, expiresAt: string }` | 잘못된 역할·만료시간 400 |
+| `POST /workspaces/:id/invites` | LEADER; `{ role: Role, expiresInHours: number }` | 201 `{ id: string, code: string, url: string, expiresAt: string }` | 잘못된 역할·만료시간(1~720시간 밖) 400. 만든 사람이 팀장이 아니게 되면 그 사람이 만든 대기 중 초대는 회수(410 `invite_expired`) |
 | `GET /workspaces/:id/invites` | LEADER; 미수락·미회수·미만료만 | 200 `Invite[]` | 공통 오류 |
 | `DELETE /invites/:inviteId` | 해당 팀 LEADER | 204 | 없는 초대 404 |
 | `GET /invites/:code` | 로그인 | 200 `InvitePreview` | 만료·회수 410 `invite_expired` |
@@ -754,7 +764,7 @@ VIEWER가 초대를 수락할 때의 `config`도 동일한 `ViewerConfig` 필터
 ### 10.2 입력과 목록 제한
 
 - 워크스페이스 이름은 앞뒤 공백 제거 후 Unicode 코드 포인트 기준 1~100자, 작업 제목은 같은 기준 1~200자다. 공백만 있으면 거부한다. 저장과 중복 비교에는 정규화된 이름을 사용한다.
-- URL은 최대 2,048자다. 저장소 URL의 지원 형식과 외부 링크 허용 스킴은 기존 사용 흐름과 호환되도록 #23에서 검증하며, URL에 포함된 자격증명은 허용하지 않는다.
+- URL은 최대 2,048자다. 외부 링크(고정 탭·자료·서비스·Discord)는 http(s)만, 저장소 URL은 http(s)·ssh·git 스킴과 `user@host:path` 형식만 받고, 기준 브랜치는 git 브랜치 이름 규칙을 따른다. URL에 포함된 자격증명은 허용하지 않는다.
 - JSON 요청 본문은 UTF-8 기준 최대 1 MiB다. 서버는 초과 시 413 `payload_too_large`, 잘못된 필드값은 400 `invalid_request`를 반환한다. UI도 같은 문자 수를 사전 검증한다.
 - 설정 이력 `limit`은 기본 20, 최대 100이다. 1~100의 정수가 아니면 400 `invalid_request`를 반환한다. 반환 순서는 version 내림차순이다. 페이지 이어보기 인자는 아직 없으므로 이 범위의 최신 이력만 반환한다. 이벤트 목록은 §7.5의 100·500 규칙을 따른다.
 - 기타 목록의 페이지네이션 계약은 각 목록이 필요한 규모와 함께 #23에서 추가한다. 빈 결과는 `[]`다.
