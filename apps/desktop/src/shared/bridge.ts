@@ -55,7 +55,8 @@ export interface TabInfo {
 /** 바로 열 수 있는 외부 앱. 실행 파일 경로·인자는 main이 정하고 화면에는 보내지 않는다. */
 export type ExternalApp = 'vscode' | 'discord';
 
-export type AgentStatus = 'starting' | 'working' | 'waiting' | 'done' | 'idle' | 'exited';
+/** stopped: 사용자가 중지해서 끝남, exited: 에이전트 프로세스가 스스로 끝남(API.md agent_run의 stopped·exited). */
+export type AgentStatus = 'starting' | 'working' | 'waiting' | 'done' | 'idle' | 'stopped' | 'exited';
 
 export interface AgentRunInfo {
   runId: string;

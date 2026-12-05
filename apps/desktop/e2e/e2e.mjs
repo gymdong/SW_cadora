@@ -274,8 +274,8 @@ try {
     }
     clearInterval(statusPoll);
     await c.evaluate(`window.CadoraReal.stopAgent('${run.runId}')`);
-    const ex = await waitFor(() => c.evaluate(`(window.CadoraReal.state.agents['${A}'] || []).slice(-1)[0]?.status`).then((s) => (s === 'exited' ? s : null)), 8000);
-    check('에이전트: 중지하면 종료됨', ex === 'exited', { statuses: seen });
+    const ex = await waitFor(() => c.evaluate(`(window.CadoraReal.state.agents['${A}'] || []).slice(-1)[0]?.status`).then((s) => (s === 'stopped' ? s : null)), 8000);
+    check('에이전트: 중지하면 중지됨', ex === 'stopped', { statuses: seen });
   }
 
   // 화면 확인용 스크린샷(A 선택 상태)

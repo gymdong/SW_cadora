@@ -59,6 +59,24 @@ describe('에이전트 실행 상태', () => {
     expect(status()).toBe('exited');
   });
 
+  it('사용자가 중지하면 중지됨(stopped), 스스로 끝나면 종료됨(exited)', async () => {
+    const exits: Array<(code: number) => void> = [];
+    const { m } = setup((spec) => {
+      exits.push(spec.onExit!);
+      return { termId: `term${exits.length}` };
+    });
+    const a = await m.start('ws1', { tool: 'claude', taskTitle: '중지할 작업' });
+    const b = await m.start('ws1', { tool: 'claude', taskTitle: '끝날 작업' });
+    await m.stop(a.runId);
+    exits[0]!(1); // 중지로 프로세스가 끝남
+    exits[1]!(0); // 스스로 끝남
+    const st = Object.fromEntries(m.list('ws1').map((r) => [r.runId, r.status]));
+    expect(st[a.runId]).toBe('stopped');
+    expect(st[b.runId]).toBe('exited');
+    await m.stop(b.runId); // 이미 끝난 실행을 중지해도 상태는 그대로
+    expect(m.list('ws1').find((r) => r.runId === b.runId)?.status).toBe('exited');
+  });
+
   it('터미널을 띄우지 못하면 시작 중 실행을 남기지 않고 hook 토큰도 거둔다', async () => {
     const { m, unregistered } = setup(() => {
       throw new Error('spawn failed');

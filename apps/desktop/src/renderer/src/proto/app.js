@@ -678,11 +678,12 @@
   function realColor(w) { let h = 0; for (const c of w.id) h = (h * 31 + c.charCodeAt(0)) >>> 0; return REAL_COLORS[h % REAL_COLORS.length]; }
   function realShort(w) { const n = String(w.name).trim(); return /^[A-Za-z0-9]/.test(n) ? n.slice(0, 2).toUpperCase() : [...n].slice(0, 2).join(''); }
   const REAL_STATE = { active: '활성', background: '백그라운드', sleep: '잠자기' };
-  const RUN_LABEL = { starting: '시작 중', working: '작업 중', waiting: '내 확인 필요', done: '완료 (아직 안 봄)', idle: '대기', exited: '종료됨' };
+  const RUN_LABEL = { starting: '시작 중', working: '작업 중', waiting: '내 확인 필요', done: '완료 (아직 안 봄)', idle: '대기', stopped: '중지됨', exited: '종료됨' };
+  const runEnded = (r) => r.status === 'exited' || r.status === 'stopped';
   const realStatus = w => (realSel === w.id && ui.view === 'home' && w.state !== 'sleep' ? 'active' : w.state);
   function realMeta(w) {
     const parts = [REAL_STATE[realStatus(w)] || w.state, w.type];
-    const runs = (R.state.agents[w.id] || []).filter(r => r.status !== 'exited').length;
+    const runs = (R.state.agents[w.id] || []).filter(r => !runEnded(r)).length;
     if (runs) parts.push(`에이전트 ${runs}`);
     return parts.join(' · ');
   }
@@ -955,7 +956,7 @@
     const files = (RS.files[w.id] || []).slice(0, 8);
     const dls = (RS.downloads[w.id] || []).slice(-3).reverse();
     const others = RS.workspaces.filter(x => x.id !== w.id);
-    const runRows = runs.map(r => `<div class="rrun"><span class="st ${esc(r.status)}">${esc(RUN_LABEL[r.status] || r.status)}</span><span class="grow ellip" title="관찰 수준: ${r.observe === 'hooks' ? 'Claude Code hooks' : '프로세스만'}">${esc(r.taskTitle)}</span>${r.status !== 'exited' ? `<button class="btn sm" data-act="real-agent-stop" data-id="${esc(r.runId)}">중지</button>` : ''}</div>`).join('');
+    const runRows = runs.map(r => `<div class="rrun"><span class="st ${esc(r.status)}">${esc(RUN_LABEL[r.status] || r.status)}</span><span class="grow ellip" title="관찰 수준: ${r.observe === 'hooks' ? 'Claude Code hooks' : '프로세스만'}">${esc(r.taskTitle)}</span>${!runEnded(r) ? `<button class="btn sm" data-act="real-agent-stop" data-id="${esc(r.runId)}">중지</button>` : ''}</div>`).join('');
     const fileRows = files.map(f => `<div class="rfile"><span class="cat ${f.shared ? 'shared' : ''}">${esc(f.label)}</span><code class="grow" title="${esc(f.relativePath)}">${esc(f.relativePath)}</code><span class="src">${f.source === 'watcher' ? '감시' : 'hook'} · ${esc(fmtClock(f.at))}</span></div>`).join('');
     const envRows = w.env.map(e => `<div class="renv"><code class="grow">${esc(e.name)}=${esc(e.masked)}</code><button class="icon-btn" style="width:22px;height:22px" data-act="real-env-del" data-name="${esc(e.name)}" aria-label="삭제">${ico('x', 12)}</button></div>`).join('');
     return `<div class="h-card rcard-scroll">

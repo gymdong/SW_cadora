@@ -88,6 +88,8 @@ interface Run {
   info: AgentRunInfo;
   /** 프로세스(pty)가 끝났다. 이후에는 어떤 hook도 상태를 바꾸지 않는다. */
   ended: boolean;
+  /** 사용자가 중지를 눌렀다. 이 뒤에 끝나면 '중지됨'(stopped), 아니면 '종료됨'(exited)이다. */
+  stopRequested?: boolean;
 }
 
 export class AgentManager {
@@ -210,7 +212,7 @@ export class AgentManager {
         onExit: () => {
           run.ended = true;
           this.hooks.unregister(runId);
-          this.setStatus(run, 'exited');
+          this.setStatus(run, run.stopRequested ? 'stopped' : 'exited');
         },
       });
     } catch (err) {
@@ -235,6 +237,7 @@ export class AgentManager {
   async stop(runId: string): Promise<void> {
     const run = this.runs.get(runId);
     if (!run) return;
+    if (!run.ended) run.stopRequested = true;
     await this.terminals.stop(run.info.termId);
   }
 

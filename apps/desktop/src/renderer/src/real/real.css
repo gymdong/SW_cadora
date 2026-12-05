@@ -42,7 +42,7 @@
 .st.waiting { background: #fff8ea; color: #a86a12; }
 .st.done { background: #eef2ff; color: #4f46e5; }
 .st.starting, .st.idle { background: #f1f3f5; color: #5e5d66; }
-.st.exited { background: #f1f3f5; color: #95949c; }
+.st.exited, .st.stopped { background: #f1f3f5; color: #95949c; }
 .rfile { display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 2px 0; }
 .rfile code { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rfile .cat { font-size: 12px; font-weight: 700; border-radius: 4px; padding: 0 5px; background: #f1f3f5; color: #5e5d66; white-space: nowrap; }
