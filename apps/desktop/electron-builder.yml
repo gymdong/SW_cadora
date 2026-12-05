@@ -22,6 +22,16 @@ asarUnpack:
 extraResources:
   - from: resources/hook-relay.cjs
     to: hook-relay.cjs
+  # Windows: Herdr 서버를 Cadora의 핸들 없이 띄우는 짧은 launcher(herdr.ts·terminals.ts runHidden)
+  - from: resources/herdr-launch.cjs
+    to: herdr-launch.cjs
+  # 에이전트 런타임 Herdr(Apache-2.0, LICENSE·고지 포함). scripts/fetch-herdr.mjs가 npm run dist 전에 내려받는다(버전·SHA-256 고정).
+  # Windows는 앱이 userData로 복사해서 실행한다(herdr.ts): 계속 도는 서버가 설치 폴더를 잡지 않게.
+  - from: resources/herdr/${os}-${arch}
+    to: herdr
+    filter:
+      - "**/*"
+      - "!.source"
 # Electron fuses: 설치판 실행 파일의 위험한 기능을 끈다(https://www.electronjs.org/docs/latest/tutorial/fuses).
 electronFuses:
   # 켜 둔다: PC에 Node가 없으면 hook relay를 Cadora 실행 파일의 내장 Node로 돌린다(agents.ts hookCommand).

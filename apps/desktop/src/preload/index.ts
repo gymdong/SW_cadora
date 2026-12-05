@@ -83,6 +83,7 @@ const bridge: CadoraBridge = {
     start: (wsId, input) => call('agents:start', wsId, input),
     stop: (runId) => call('agents:stop', runId),
     list: (wsId) => call('agents:list', wsId),
+    view: (runId) => call('agents:view', runId),
   },
   files: {
     recent: (wsId) => call('files:recent', wsId),

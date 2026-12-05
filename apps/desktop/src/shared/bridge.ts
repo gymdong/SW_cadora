@@ -65,8 +65,8 @@ export interface AgentRunInfo {
   taskTitle: string;
   termId: string;
   status: AgentStatus;
-  /** 상태를 무엇으로 알았는지: hook(Claude Code hooks) · process(프로세스 생존만). */
-  observe: 'hooks' | 'process';
+  /** 상태를 무엇으로 알았는지: herdr(Herdr 화면 감지) · hook(Claude Code hooks) · process(프로세스 생존만). */
+  observe: 'herdr' | 'hooks' | 'process';
   startedAt: string;
   lastActivityAt: string;
 }
@@ -106,8 +106,10 @@ export interface TerminalInfo {
 }
 
 export interface RuntimeInfo {
-  /** 에이전트 런타임 어댑터(#28). 이 데모는 node-pty(ConPTY)만 쓴다. */
-  agentRuntime: 'pty';
+  /** 새 에이전트를 띄우는 런타임 어댑터(#28·API.md §5): herdr(기본) 또는 pty(Herdr를 쓸 수 없을 때 node-pty). */
+  agentRuntime: 'herdr' | 'pty';
+  /** 함께 배포한 Herdr: 버전, 쓸 수 없으면 그 이유 */
+  herdr: { available: boolean; version: string | null; error: string | null };
   /** Claude Code 실행 파일을 찾았는지. */
   claudeAvailable: boolean;
   /** hook relay를 무엇으로 실행하는지(node 또는 Electron의 내장 Node). */
@@ -233,6 +235,8 @@ export interface CadoraBridge {
     start(wsId: string, input: { tool: 'claude'; taskTitle: string }): Promise<AgentRunInfo>;
     stop(runId: string): Promise<void>;
     list(wsId: string): Promise<AgentRunInfo[]>;
+    /** Herdr로 실행한 에이전트의 화면(Herdr)을 터미널 탭으로 연다. 닫아도 에이전트는 계속 돈다. */
+    view(runId: string): Promise<{ termId: string }>;
   };
 
   readonly files: {

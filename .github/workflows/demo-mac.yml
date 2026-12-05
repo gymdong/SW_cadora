@@ -91,6 +91,18 @@ jobs:
           file "$app/Contents/MacOS/Cadora" | grep -q "${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }}"
           find "$app" -name spawn-helper -exec ls -l {} \;
 
+      # 에이전트 런타임 Herdr(scripts/fetch-herdr.mjs): 이 아키텍처용 0.9.5가 실행 권한·서명·라이선스와 함께 들어갔는지
+      - name: Herdr
+        run: |
+          h="$RUNNER_TEMP/unz/Cadora.app/Contents/Resources/herdr"
+          ls -l "$h"
+          test -x "$h/herdr"
+          "$h/herdr" --version | tee /dev/stderr | grep -q '0.9.5'
+          file "$h/herdr" | grep -q "${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }}"
+          codesign --verify --strict --verbose=2 "$h/herdr"
+          grep -q 'Apache License' "$h/LICENSE"
+          test ! -e "$h/.source"
+
       - name: Smoke (CDP)
         run: |
           mkdir -p "$RUNNER_TEMP/shots"

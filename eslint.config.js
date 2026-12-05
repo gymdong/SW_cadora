@@ -35,7 +35,7 @@ export default defineConfig(
 
   // 데모 E2E 스크립트: Windows Node에서 앱을 띄워 CDP로 조작한다
   {
-    files: ['apps/desktop/e2e/**/*.mjs'],
+    files: ['apps/desktop/e2e/**/*.mjs', 'apps/desktop/scripts/**/*.mjs'],
     languageOptions: { globals: globals.node },
     rules: { 'no-empty': ['error', { allowEmptyCatch: true }] },
   },

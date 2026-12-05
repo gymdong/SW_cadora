@@ -7,6 +7,12 @@
  *   Windows 기본 ConPTY는 터미널을 닫거나 셸이 끝날 때마다 conhost.exe가 하나씩 앱을 끌 때까지 남았다
  *   (40번 열고 닫으면 40개). 들어 있는 ConPTY는 같은 순서로 닫아도, 셸이 스스로 끝나도 남지 않는다.
  *   DLL을 불러오지 못하면(백신이 막는 등) 기본 ConPTY로 띄운다.
+ * - 단, Herdr 화면(TUI 클라이언트)은 Windows 기본 ConPTY로 띄운다(systemConpty). 들어 있는 ConPTY에서는 Herdr 클라이언트가
+ *   스스로 끝날 때(ctrl+b q로 나가기, Herdr 서버 종료) 앱의 메인 스레드가 멈춰 화면과 IPC가 모두 응답하지 않았다(0.5.0 개발 중, 매번).
+ *   셸·Claude Code가 스스로 끝날 때는 멈추지 않았고, 기본 ConPTY에서는 나가기·서버 종료·워크스페이스 삭제 모두 멈추지 않았다.
+ *   기본 ConPTY는 프로세스가 살아 있을 때 pty.kill()로 닫는다(kill). node-pty(1.2.0-beta.19)는 프로세스가 먼저 끝나면
+ *   의사 콘솔을 닫지 않아 conhost.exe가 앱을 끌 때까지 남았다(화면을 닫을 때마다 하나씩). 스스로 끝난 화면(나가기, 밖에서 끈 서버)의
+ *   conhost는 앱을 끌 때까지 남는다: Cadora가 서버를 끌 때는 화면부터 닫는다(agents.ts closeView).
  * - node-pty(1.1.0, 1.2.0-beta.19)는 useConptyDll일 때 출력 중계 Worker(스레드 하나·약 11MB)를 끝내지 않는 경우가 있다
  *   (셸이 스스로 끝났을 때, 셸을 먼저 끈 뒤 kill()해서 출력이 더 오지 않을 때). 그래서 닫거나 끝나면 직접 끝낸다(releaseConout).
  * - 앱을 끌 때는 터미널을 끈 뒤 node-pty가 종료를 알릴 때까지 기다린다(disposeAll). 알림이 오기 전에 앱 프로세스가 끝나면
@@ -73,6 +79,8 @@ interface Term {
   pending: string;
   flushTimer: NodeJS.Timeout | null;
   onExit?: (code: number) => void;
+  /** Windows 기본 ConPTY로 띄웠다(닫는 순서가 다르다, kill). */
+  systemConpty: boolean;
 }
 
 export interface SpawnSpec {
@@ -85,6 +93,8 @@ export interface SpawnSpec {
   env: Record<string, string>;
   runId?: string;
   onExit?: (code: number) => void;
+  /** Windows: 들어 있는 ConPTY(conpty.dll) 대신 Windows 기본 ConPTY로 띄운다(Herdr 화면, 위 설명). */
+  systemConpty?: boolean;
 }
 
 export function defaultShell(): { file: string; args: string[] } {
@@ -156,7 +166,7 @@ async function waitUntil(cond: () => boolean, ms: number): Promise<void> {
 
 function spawnPty(spec: SpawnSpec, size: { cols: number; rows: number }): pty.IPty {
   const options = { name: 'xterm-256color', cols: size.cols, rows: size.rows, cwd: spec.cwd, env: spec.env };
-  if (process.platform !== 'win32') return pty.spawn(spec.file, spec.args, options);
+  if (process.platform !== 'win32' || spec.systemConpty) return pty.spawn(spec.file, spec.args, options);
   try {
     return pty.spawn(spec.file, spec.args, { ...options, useConptyDll: true });
   } catch {
@@ -166,6 +176,8 @@ function spawnPty(spec: SpawnSpec, size: { cols: number; rows: number }): pty.IP
 
 export class TerminalManager {
   private readonly terms = new Map<string, Term>();
+  /** runHidden으로 띄운, 아직 다 닫지 않은 pty(앱을 끌 때 종료 알림을 기다린다). */
+  private readonly hidden = new Set<pty.IPty>();
   /** 화면이 마지막으로 알려 준 터미널 크기. 터미널은 모두 같은 자리에 그려져서 새 터미널도 이 크기다. */
   private size = { ...DEFAULT_SIZE };
 
@@ -182,7 +194,7 @@ export class TerminalManager {
       cols: size.cols,
       rows: size.rows,
     };
-    const term: Term = { info, proc, backlog: new Backlog(), pending: '', flushTimer: null, onExit: spec.onExit };
+    const term: Term = { info, proc, backlog: new Backlog(), pending: '', flushTimer: null, onExit: spec.onExit, systemConpty: process.platform === 'win32' && !!spec.systemConpty };
     this.terms.set(info.termId, term);
     const flush = () => {
       if (term.flushTimer) clearTimeout(term.flushTimer);
@@ -209,6 +221,46 @@ export class TerminalManager {
     });
     this.publish(spec.wsId);
     return { ...info };
+  }
+
+  /**
+   * 화면에 보이지 않는 짧은 프로세스를 pty로 실행하고, 끝나면 종료 코드를 돌려준다(timeoutMs가 지나면 실패).
+   * Windows의 node-pty는 핸들을 물려주지 않고 프로세스를 만든다(bInheritHandles=false): 오래 도는 프로세스를 Cadora의
+   * 소켓·파일 핸들 없이 띄울 때 쓴다(herdr.ts, resources/herdr-launch.cjs). 프로세스 트리는 끄지 않는다:
+   * 띄운 쪽은 끝나도, 그 프로세스가 분리해서 띄운 서버는 계속 돌아야 한다.
+   */
+  runHidden(spec: { file: string; args: string[]; cwd: string; env: Record<string, string> }, timeoutMs = 15000): Promise<number> {
+    const proc = spawnPty({ ...spec, wsId: '', title: '', kind: 'shell' }, { cols: 80, rows: 24 });
+    this.hidden.add(proc);
+    const close = () => {
+      try {
+        proc.kill();
+      } catch {
+        /* 이미 닫혔다 */
+      }
+    };
+    // 끝났으면 네이티브 종료 알림을 기다린 뒤 pty를 닫고, 멈춰 있으면 먼저 닫고 알림을 기다린다.
+    const release = (hung: boolean) => {
+      if (hung) close();
+      void waitUntil(() => nativeExitDelivered(proc), KILL_EXIT_WAIT_MS).then(() => {
+        if (!hung) close();
+        releaseConout(proc);
+        this.hidden.delete(proc);
+      });
+    };
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        release(true);
+        reject(new Error('시간 안에 끝나지 않았어요.'));
+      }, timeoutMs);
+      proc.onData(() => undefined);
+      proc.onExit(({ exitCode }) => {
+        clearTimeout(timer);
+        releaseConout(proc);
+        release(false);
+        resolve(exitCode);
+      });
+    });
   }
 
   private publish(wsId: string): void {
@@ -281,11 +333,27 @@ export class TerminalManager {
   /** pty를 닫는 작업 줄: 여러 터미널을 한꺼번에 닫아도 하나씩 닫는다(위 설명). */
   private killing: Promise<void> = Promise.resolve();
 
-  /** 프로세스 트리 종료 → (Windows) 종료 알림(최대 KILL_EXIT_WAIT_MS, until까지) → pty.kill(). */
+  /**
+   * 프로세스 트리 종료 → (Windows) 종료 알림(최대 KILL_EXIT_WAIT_MS, until까지) → pty.kill().
+   * 기본 ConPTY(systemConpty)는 반대로 pty.kill()로 의사 콘솔부터 닫고(프로세스도 끝난다), 끝나지 않을 때만 트리로 끈다(위 설명).
+   */
   private kill(t: Term, until = Infinity): Promise<void> {
     const run = this.killing.then(async () => {
+      const wait = () => Math.max(0, Math.min(KILL_EXIT_WAIT_MS, until - Date.now()));
+      if (t.systemConpty) {
+        try {
+          t.proc.kill();
+        } catch {
+          /* 이미 닫혔다 */
+        }
+        await waitUntil(() => nativeExitDelivered(t.proc), wait());
+        // 끝났다는 알림이 왔으면 트리로 끄지 않는다(끝난 pid는 다른 프로세스가 다시 쓸 수 있다).
+        if (!nativeExitDelivered(t.proc)) await killTree(t.proc.pid);
+        releaseConout(t.proc);
+        return;
+      }
       await killTree(t.proc.pid);
-      if (process.platform === 'win32') await waitUntil(() => exitSettled(t), Math.max(0, Math.min(KILL_EXIT_WAIT_MS, until - Date.now())));
+      if (process.platform === 'win32') await waitUntil(() => exitSettled(t), wait());
       try {
         t.proc.kill();
       } catch {
@@ -309,6 +377,6 @@ export class TerminalManager {
     const until = Date.now() + waitMs;
     const all = [...this.terms.values()];
     await Promise.all(all.map((t) => this.close(t.info.termId, until)));
-    await waitUntil(() => all.every(exitSettled), Math.max(0, until - Date.now()));
+    await waitUntil(() => all.every(exitSettled) && this.hidden.size === 0, Math.max(0, until - Date.now()));
   }
 }

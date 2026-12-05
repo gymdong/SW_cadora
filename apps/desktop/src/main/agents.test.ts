@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // agents.ts → workspaces.ts가 electron을 불러온다. 이 시험은 Electron 없이 돈다.
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir() }, safeStorage: { isEncryptionAvailable: () => false } }));
 
-const { AgentManager, excludeFromGit, findGitExclude, gitignoreLiteral } = await import('./agents');
+const { AgentManager, excludeFromGit, fileRunStore, findGitExclude, gitignoreLiteral } = await import('./agents');
 type HookListener = (e: { runId: string; wsId: string; signal: unknown }) => void;
 
 const dirs: string[] = [];
@@ -147,5 +147,211 @@ describe('hook 설정 파일을 git에서 빼기', () => {
     expect(gitignoreLiteral('#x/y')).toBe('\\#x/y');
     expect(gitignoreLiteral('!x')).toBe('\\!x');
     expect(gitignoreLiteral('dir /a ')).toBe('dir /a\\ ');
+  });
+});
+
+describe('Herdr 런타임', () => {
+  type Ev = { type: 'status'; status: string } | { type: 'released' } | { type: 'closed' } | { type: 'resync' } | { type: 'gone' };
+  function herdrSetup(opts: { startFails?: boolean; saved?: unknown[]; inspect?: (paneId: string) => { server: boolean; pane: { alive: boolean; status: string | null } | null }; hasWs?: (id: string) => boolean } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'cadora-herdr-agent-'));
+    dirs.push(dir);
+    let listener: HookListener = () => {};
+    const calls: string[] = [];
+    const started: Array<{ env: Record<string, string>; command: string[]; cwd: string }> = [];
+    const watchers = new Map<string, (e: Ev) => void>();
+    const saves: unknown[][] = [];
+    const spawned: Array<{ file?: string; args?: string[]; kind: string; onExit?: (code: number) => void }> = [];
+    const files: unknown[] = [];
+    let pane = 0;
+    const herdr = {
+      available: true,
+      start: async (o: { env: Record<string, string>; command: string[]; cwd: string }) => {
+        if (opts.startFails) throw new Error('herdr down');
+        started.push(o);
+        pane++;
+        return { session: 'cadora-ws1', paneId: `w1:p${pane}`, tabId: `w1:t${pane}` };
+      },
+      close: async (ref: { paneId: string }) => void calls.push(`close ${ref.paneId}`),
+      watch: (ref: { paneId: string }, cb: (e: Ev) => void) => {
+        watchers.set(ref.paneId, cb);
+        return () => void calls.push(`unwatch ${ref.paneId}`);
+      },
+      inspect: async (ref: { paneId: string }) => (opts.inspect ? opts.inspect(ref.paneId) : { server: true, pane: { alive: true, status: 'idle' } }),
+      focus: async (ref: { tabId: string }) => void calls.push(`focus ${ref.tabId}`),
+      dropSessionIfEmpty: async (s: string, closing: string[] = [], beforeStop?: () => Promise<void>) => {
+        calls.push(`drop ${s}${closing.length ? ` closing ${closing.join(',')}` : ''}`);
+        await beforeStop?.(); // 가짜 Herdr: 늘 빈 세션으로 보고 끈다
+      },
+      removeSession: async (s: string) => void calls.push(`remove ${s}`),
+      viewCommand: (s: string) => ({ file: 'herdr.exe', args: ['--session', s], env: { HERDR_CONFIG_PATH: 'cfg' } }),
+    };
+    const hooks = {
+      url: 'http://127.0.0.1:1/hooks',
+      onEvent: (cb: HookListener) => (listener = cb),
+      register: () => 'tok-secret',
+      unregister: (id: string) => calls.push(`unregister ${id}`),
+    };
+    const terminals = {
+      spawn: (spec: { file?: string; args?: string[]; kind: string; systemConpty?: boolean; onExit?: (code: number) => void }) => {
+        spawned.push(spec);
+        return { termId: `term${spawned.length}` };
+      },
+      get: () => ({ alive: true }),
+      stop: async (id: string) => void calls.push(`stop ${id}`),
+      pruneExitedAgents: () => [],
+    };
+    const workspaces = { get: () => ({ localPath: dir }), envValues: async () => ({ OPENAI_API_KEY: 'sk-x' }), has: opts.hasWs ?? (() => true) };
+    const store = { load: () => (opts.saved ?? []) as never[], save: (r: unknown[]) => void saves.push(r) };
+    const m = new AgentManager(workspaces as never, terminals as never, hooks as never, join(dir, 'relay.cjs'), (e) => files.push(e), herdr as never, store);
+    Object.assign(m, { claudePath: 'claude' });
+    const fire = async (paneId: string, e: Ev) => {
+      watchers.get(paneId)?.(e);
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    return { m, calls, started, watchers, saves, spawned, files, fire, hook: (runId: string, signal: unknown) => listener({ runId, wsId: 'ws1', signal }) };
+  }
+
+  it('Herdr 창에서 claude를 바로 띄우고(비밀값·hook 토큰은 env로만), Herdr 화면을 터미널 탭으로 연다', async () => {
+    const { m, started, spawned, calls } = herdrSetup();
+    const run = await m.start('ws1', { tool: 'claude', taskTitle: '작업' });
+    expect(run.observe).toBe('herdr');
+    expect(m.runtimeKind).toBe('herdr');
+    expect(started).toHaveLength(1);
+    expect(started[0]!.env['OPENAI_API_KEY']).toBe('sk-x');
+    expect(started[0]!.env['CADORA_HOOK_TOKEN']).toBe('tok-secret');
+    expect(started[0]!.command.at(-1)).toBe('claude');
+    expect(started[0]!.command.join(' ')).not.toContain('작업'); // 작업 제목은 명령줄에 넣지 않는다
+    // 화면은 Windows 기본 ConPTY로 띄운다(Herdr 클라이언트가 스스로 끝날 때 들어 있는 ConPTY에서 앱이 멈췄다).
+    expect(spawned).toEqual([expect.objectContaining({ file: 'herdr.exe', args: ['--session', 'cadora-ws1'], kind: 'agent', systemConpty: true })]);
+    expect(run.termId).toBe('term1');
+    expect(calls).toContain('focus w1:t1');
+  });
+
+  it('상태는 Herdr에서만 받는다: blocked는 확인 필요, unknown은 무시, hook 상태는 무시하고 파일 변경만 쓴다', async () => {
+    const { m, fire, hook, files } = herdrSetup();
+    const run = await m.start('ws1', { tool: 'claude', taskTitle: '작업' });
+    const status = () => m.list('ws1')[0]?.status;
+    expect(status()).toBe('starting');
+    await fire('w1:p1', { type: 'status', status: 'blocked' });
+    expect(status()).toBe('waiting');
+    await fire('w1:p1', { type: 'status', status: 'unknown' });
+    expect(status()).toBe('waiting');
+    hook(run.runId, { kind: 'status', status: 'idle' });
+    hook(run.runId, { kind: 'activity' });
+    expect(status()).toBe('waiting');
+    hook(run.runId, { kind: 'file', path: 'a.ts', tool: 'Edit' });
+    expect(files).toHaveLength(1);
+    await fire('w1:p1', { type: 'status', status: 'done' });
+    expect(status()).toBe('done');
+  });
+
+  it('중지하면 창을 닫고 중지됨, 스스로 끝나면(창에서 사라짐) 종료됨 + 창 정리, 빈 세션은 끈다', async () => {
+    let alive = true;
+    const { m, fire, calls } = herdrSetup({ inspect: (p) => ({ server: true, pane: { alive: p === 'w1:p1' ? true : alive, status: 'idle' } }) });
+    const a = await m.start('ws1', { tool: 'claude', taskTitle: '중지할 작업' });
+    const b = await m.start('ws1', { tool: 'claude', taskTitle: '끝날 작업' });
+    await m.stop(a.runId);
+    alive = false;
+    await fire('w1:p2', { type: 'released' });
+    await new Promise((r) => setTimeout(r, 0));
+    const st = Object.fromEntries(m.list('ws1').map((r) => [r.runId, r.status]));
+    expect(st[a.runId]).toBe('stopped');
+    expect(st[b.runId]).toBe('exited');
+    // 빈 세션인지 볼 때 지금 닫는 창은 빼고 본다(닫기 직후 목록에 남아 있을 수 있다).
+    expect(calls).toEqual(
+      expect.arrayContaining(['close w1:p1', 'unwatch w1:p1', 'close w1:p2', 'unwatch w1:p2', 'drop cadora-ws1 closing w1:p1', 'drop cadora-ws1 closing w1:p2', `unregister ${a.runId}`, `unregister ${b.runId}`]),
+    );
+    // 서버를 끄기 전에 Herdr 화면(term1)을 한 번만 끈다(서버가 꺼져 화면이 스스로 끝나면 conhost가 남는다).
+    expect(calls.filter((c) => c === 'stop term1')).toHaveLength(1);
+    expect(calls.indexOf('stop term1')).toBeGreaterThan(calls.indexOf('drop cadora-ws1 closing w1:p1'));
+    await fire('w1:p2', { type: 'status', status: 'working' }); // 끝난 뒤의 이벤트는 무시
+    expect(m.list('ws1').find((r) => r.runId === b.runId)?.status).toBe('exited');
+  });
+
+  it('Herdr로 띄우지 못하면 이 실행은 node-pty로 띄운다(관찰 수준 hooks)', async () => {
+    const { m, spawned } = herdrSetup({ startFails: true });
+    const run = await m.start('ws1', { tool: 'claude', taskTitle: '작업' });
+    expect(run.observe).toBe('hooks');
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]!.file).not.toBe('herdr.exe');
+  });
+
+  it('도는 실행만 저장하고(토큰·환경변수 없음), 다시 켜면 살아 있는 실행은 이어서 구독하고 끝난 실행은 종료됨으로 둔다', async () => {
+    const first = herdrSetup();
+    await first.m.start('ws1', { tool: 'claude', taskTitle: '오래 걸리는 작업' });
+    const saved = first.saves.at(-1)!;
+    expect(saved).toHaveLength(1);
+    expect(JSON.stringify(saved)).not.toMatch(/tok-secret|sk-x|OPENAI|HOOK/);
+    first.m.dispose();
+    expect(first.calls).toContain('unwatch w1:p1');
+
+    const base = saved[0] as Record<string, unknown>;
+    const gone = { ...base, runId: 'run_000000000002', paneId: 'w1:p7', tabId: 'w1:t7' };
+    const deleted = { ...base, runId: 'run_000000000003', wsId: 'ws_deleted', session: 'cadora-ws_deleted' };
+    const next = herdrSetup({
+      saved: [base, gone, deleted],
+      inspect: (p) => (p === 'w1:p1' ? { server: true, pane: { alive: true, status: 'blocked' } } : { server: true, pane: null }),
+      hasWs: (id) => id === 'ws1',
+    });
+    await next.m.restore();
+    const list = next.m.list('ws1');
+    expect(list.find((r) => r.runId === base['runId'])?.status).toBe('waiting');
+    expect(list.find((r) => r.runId === 'run_000000000002')?.status).toBe('exited');
+    expect(next.m.list('ws_deleted')).toEqual([]);
+    expect(next.calls).toContain('remove cadora-ws_deleted');
+    expect(next.watchers.has('w1:p1')).toBe(true);
+    expect(next.saves.at(-1)).toHaveLength(1);
+    const view = await next.m.view(base['runId'] as string);
+    expect(view.termId).toBe('term1');
+  });
+
+  it('워크스페이스를 지우면 그 Herdr 세션을 끈다', async () => {
+    const { m, calls } = herdrSetup();
+    await m.start('ws1', { tool: 'claude', taskTitle: '작업' });
+    await m.forgetWorkspace('ws1');
+    expect(m.list('ws1')).toEqual([]);
+    expect(calls).toContain('remove cadora-ws1');
+    // Herdr 화면을 먼저 끄고 세션을 끈다
+    expect(calls.indexOf('stop term1')).toBeGreaterThan(-1);
+    expect(calls.indexOf('stop term1')).toBeLessThan(calls.indexOf('remove cadora-ws1'));
+  });
+});
+
+describe('Herdr 실행 목록 파일(runs.json)', () => {
+  const ok = {
+    runId: 'run_0123456789ab',
+    wsId: 'ws_0123456789ab',
+    taskTitle: '작업',
+    status: 'working',
+    startedAt: '2026-12-05T00:00:00.000Z',
+    lastActivityAt: '2026-12-05T00:00:00.000Z',
+    session: 'cadora-ws_0123456789ab',
+    paneId: 'w1:p2',
+    tabId: 'w1:t2',
+  };
+  it('저장한 그대로 읽고, 망가진 파일은 빈 목록', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cadora-runs-'));
+    dirs.push(dir);
+    const store = fileRunStore(join(dir, 'herdr', 'runs.json'));
+    expect(store.load()).toEqual([]);
+    store.save([ok as never]);
+    expect(store.load()).toEqual([ok]);
+    writeFileSync(join(dir, 'herdr', 'runs.json'), '{ broken');
+    expect(store.load()).toEqual([]);
+  });
+  it('Cadora 세션이 아니거나 모양이 다른 줄은 버린다(다른 Herdr 세션을 끄지 않게)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cadora-runs-'));
+    dirs.push(dir);
+    const file = join(dir, 'runs.json');
+    const bad = [
+      { ...ok, session: 'my-own-session' },
+      { ...ok, wsId: '../x', session: 'cadora-../x' },
+      { ...ok, paneId: 'w1:p2; rm' },
+      { ...ok, status: 'exited' },
+      { ...ok, runId: 42 },
+      null,
+    ];
+    writeFileSync(file, JSON.stringify({ version: 1, runs: [...bad, ok] }));
+    expect(fileRunStore(file).load()).toEqual([ok]);
   });
 });

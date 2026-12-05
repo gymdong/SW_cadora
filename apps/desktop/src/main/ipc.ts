@@ -43,6 +43,8 @@ export interface Services {
   browser: BrowserManager;
   terminals: TerminalManager;
   agents: AgentManager;
+  /** 함께 배포한 Herdr의 상태(런타임 정보에 보인다) */
+  herdr: { readonly available: boolean; readonly version: string | null; readonly error: string | null };
   watcher: ProjectWatcher;
   auth: AuthService;
   backend: AuthBackend;
@@ -87,7 +89,8 @@ export function registerIpc(s: Services): void {
   handle('runtime:info', z.tuple([]), async (): Promise<RuntimeInfo> => {
     await s.agents.whenReady(); // macOS: 로그인 셸 PATH를 읽고 claude를 찾을 때까지(창은 먼저 뜬다)
     return {
-    agentRuntime: 'pty',
+    agentRuntime: s.agents.runtimeKind,
+    herdr: { available: s.herdr.available, version: s.herdr.version, error: s.herdr.error },
     claudeAvailable: s.agents.claudeAvailable,
     hookRunner: s.agents.hookRunner,
     watcher: '@parcel/watcher',
@@ -134,7 +137,7 @@ export function registerIpc(s: Services): void {
   );
   handle('workspace:rename', z.tuple([WsId, z.string().max(100)]), ([id, name]) => s.workspaces.rename(id, name));
   handle('workspace:remove', z.tuple([WsId]), async ([id]) => {
-    s.agents.forgetWorkspace(id);
+    await s.agents.forgetWorkspace(id);
     await s.terminals.closeWorkspace(id);
     await s.watcher.unwatch(id);
     const removed = s.workspaces.remove(id);
@@ -204,5 +207,6 @@ export function registerIpc(s: Services): void {
   );
   handle('agents:stop', z.tuple([RunId]), ([runId]) => s.agents.stop(runId));
   handle('agents:list', z.tuple([WsId]), ([wsId]) => s.agents.list(wsId));
+  handle('agents:view', z.tuple([RunId]), ([runId]) => s.agents.view(runId));
   handle('files:recent', z.tuple([WsId]), ([wsId]) => s.watcher.recent(wsId));
 }

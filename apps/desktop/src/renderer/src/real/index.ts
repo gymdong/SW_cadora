@@ -633,6 +633,13 @@ const real = {
     for (let i = Math.max(0, end - lines); i < end; i++) out.push(b.getLine(i)?.translateToString(true) ?? '');
     return out.join('\n');
   },
+  /** 점검용: 커서 위치(화면 기준 열·행)와 그 줄. 한글 입력기(IME) 조합 글자가 이 자리에 뜬다. */
+  cursor(termId: string) {
+    const x = xterms.get(termId);
+    if (!x) return null;
+    const b = x.term.buffer.active;
+    return { x: b.cursorX, y: b.cursorY, line: b.getLine(b.baseY + b.cursorY)?.translateToString(true) ?? '' };
+  },
   /** 점검용: 터미널 자리 크기(main에 알린 열·행)와 그 터미널 화면(xterm)의 열·행. */
   terminalSize(termId: string) {
     const x = xterms.get(termId);
@@ -709,6 +716,18 @@ const real = {
     changed();
   },
   stopAgent: (runId: string) => api && guard(api.agents.stop(runId)),
+  /** Herdr로 실행한 에이전트의 화면을 터미널 탭으로 연다(닫아도 에이전트는 계속 돈다). 연 터미널 id를 돌려준다. */
+  async openAgentView(runId: string): Promise<string | null> {
+    if (!api) return null;
+    await syncTermSize(true);
+    const r = await guard(api.agents.view(runId));
+    const run = Object.values(state.agents)
+      .flat()
+      .find((x) => x.runId === runId);
+    if (r && run) state.activeTerm[run.wsId] = r.termId;
+    changed();
+    return r?.termId ?? null;
+  },
 
   // Cadora 계정(GitHub Device Flow). 화면은 코드·주소·내 정보만 받는다.
   async login() {

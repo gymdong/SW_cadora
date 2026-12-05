@@ -1,7 +1,7 @@
 import { app, BrowserWindow, Menu, net, session, shell } from 'electron';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { AgentManager } from './agents';
+import { AgentManager, fileRunStore } from './agents';
 import { AppLauncher } from './apps';
 import { AuthService } from './auth';
 import { AuthBackend } from './auth-backend';
@@ -10,6 +10,7 @@ import { BROWSER_CLEANUP_FILE, BrowserManager, removeLeftoverBrowserData } from 
 import { browserShortcut } from './browser-keys';
 import { guardExeLookup } from './env';
 import { emit, setEventTarget } from './events';
+import { HerdrRuntime } from './herdr';
 import { HookReceiver } from './hooks';
 import { registerIpc } from './ipc';
 import { isAllowedAppNavigation, isAppSenderUrl, isExternalHttpUrl } from './security';
@@ -86,6 +87,18 @@ function createMainWindow(): BrowserWindow {
   return win;
 }
 
+/**
+ * 함께 배포한 Herdr 폴더. 설치판은 resources/herdr, 개발 중에는 resources/herdr/<os>-<arch>(scripts/fetch-herdr.mjs).
+ * 시험용으로 CADORA_HERDR_DIR(절대경로)로 바꿀 수 있다.
+ */
+function herdrBundleDir(): string | null {
+  const override = process.env['CADORA_HERDR_DIR'];
+  if (override) return isAbsolute(override) ? override : null;
+  if (app.isPackaged) return join(process.resourcesPath, 'herdr');
+  const os = process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : process.platform;
+  return join(app.getAppPath(), 'resources', 'herdr', `${os}-${process.arch}`);
+}
+
 /** IPC를 모두 등록한 뒤에 화면을 불러온다(먼저 불러오면 첫 호출이 "No handler registered"로 실패한다). */
 function loadApp(win: BrowserWindow): void {
   if (devServerUrl) {
@@ -143,10 +156,38 @@ void app.whenReady().then(async () => {
   await hooks.start();
   const watcher = new ProjectWatcher();
   const relayPath = app.isPackaged ? join(process.resourcesPath, 'hook-relay.cjs') : join(app.getAppPath(), 'resources', 'hook-relay.cjs');
-  const agents = new AgentManager(workspaces, terminals, hooks, relayPath, (e) => {
-    if (!workspaces.has(e.wsId)) return;
-    watcher.fromHook(e.wsId, workspaces.get(e.wsId).localPath, e.runId, e.signal);
+  // 에이전트 런타임: 함께 배포한 Herdr(herdr.ts). 없거나 CADORA_AGENT_RUNTIME=pty면 node-pty로 띄운다.
+  const herdrData = join(app.getPath('userData'), 'herdr');
+  // Windows: Herdr 서버는 node-pty로 실행한 짧은 launcher(내장 Node)가 띄운다. 오래 도는 서버가 Cadora의 소켓·파일 핸들을
+  // 물려받지 않게(바로 띄우면 상속 가능한 핸들이 넘어가 Cadora를 닫아도 그 포트·파일이 풀리지 않는다).
+  const launcherPath = app.isPackaged ? join(process.resourcesPath, 'herdr-launch.cjs') : join(app.getAppPath(), 'resources', 'herdr-launch.cjs');
+  const herdr = new HerdrRuntime({
+    bundledDir: herdrBundleDir(),
+    dataDir: herdrData,
+    launch:
+      process.platform === 'win32'
+        ? async (file, args, env, cwd) => {
+            const code = await terminals.runHidden({ file: process.execPath, args: [launcherPath, file, ...args], cwd, env: { ...env, ELECTRON_RUN_AS_NODE: '1' } });
+            if (code !== 0) throw new Error(`launcher 종료 코드 ${code}`);
+          }
+        : undefined,
   });
+  if (process.env['CADORA_AGENT_RUNTIME'] === 'pty') herdr.error = 'CADORA_AGENT_RUNTIME=pty로 꺼 둠';
+  else herdr.init();
+  const agents = new AgentManager(
+    workspaces,
+    terminals,
+    hooks,
+    relayPath,
+    (e) => {
+      if (!workspaces.has(e.wsId)) return;
+      watcher.fromHook(e.wsId, workspaces.get(e.wsId).localPath, e.runId, e.signal);
+    },
+    herdr,
+    fileRunStore(join(herdrData, 'runs.json')),
+  );
+  // 지난번에 띄운 Herdr 에이전트를 이어서 보여 준다(Cadora를 닫아도 계속 돈다).
+  void agents.restore().catch(() => undefined);
   void pathReady.then(() => agents.detect());
   for (const w of workspaces.all()) void watcher.watch(w.id, w.localPath, w.downloadDir).catch(() => undefined);
 
@@ -177,6 +218,7 @@ void app.whenReady().then(async () => {
     browser,
     terminals,
     agents,
+    herdr,
     watcher,
     auth,
     backend,
@@ -187,6 +229,8 @@ void app.whenReady().then(async () => {
   loadApp(win);
 
   cleanup = async () => {
+    // Herdr 서버·에이전트는 끄지 않는다(FR-04). 구독만 끊고 실행 목록을 저장한다.
+    agents.dispose();
     auth.dispose();
     await backend.stop();
     browser.flush();

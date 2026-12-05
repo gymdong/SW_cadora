@@ -141,12 +141,15 @@ describe('터미널 관리', () => {
     expect(pb.disposed).toBe(1);
   });
 
-  it('Windows에서는 들어 있는 ConPTY(useConptyDll)로 띄운다', () => {
+  it('Windows에서는 들어 있는 ConPTY(useConptyDll)로 띄우고, Herdr 화면(systemConpty)만 기본 ConPTY로 띄운다', () => {
     const real = process.platform;
     Object.defineProperty(process, 'platform', { value: 'win32' });
     try {
-      new TerminalManager().spawn(spec('shell'));
+      const m = new TerminalManager();
+      m.spawn(spec('shell'));
       expect(mock.ptys.at(-1)!.opts['useConptyDll']).toBe(true);
+      m.spawn({ ...spec('agent'), systemConpty: true });
+      expect(mock.ptys.at(-1)!.opts['useConptyDll']).toBeUndefined();
     } finally {
       Object.defineProperty(process, 'platform', { value: real });
     }
@@ -232,6 +235,29 @@ describe('터미널 관리', () => {
       await closingB;
     }));
 
+  it('Windows: Herdr 화면(기본 ConPTY)은 살아 있을 때 pty.kill()로 먼저 닫고, 끝나지 않을 때만 트리로 끈다', () =>
+    onWindows(async () => {
+      mock.execCalls.length = 0;
+      const m = new TerminalManager();
+      const v = m.spawn({ ...spec('agent', 'wsV'), systemConpty: true });
+      const pv = mock.ptys.at(-1)!;
+      const closing = m.close(v.termId);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(pv.killed).toBe(1); // 의사 콘솔부터 닫는다(먼저 끝나면 node-pty가 닫지 않아 conhost가 남는다)
+      pv.native(0);
+      await vi.advanceTimersByTimeAsync(40);
+      await closing;
+      expect(taskkilled()).not.toContain(pv.pid); // 끝난 pid는 트리로 끄지 않는다
+
+      const w = m.spawn({ ...spec('agent', 'wsV'), systemConpty: true });
+      const pw = mock.ptys.at(-1)!;
+      const closingW = m.close(w.termId);
+      await vi.advanceTimersByTimeAsync(1100);
+      await closingW;
+      expect(pw.killed).toBe(1);
+      expect(taskkilled()).toContain(pw.pid); // 1초 안에 끝나지 않으면 트리로 끈다
+    }));
+
   it('Windows: 여러 터미널을 한꺼번에 닫아도 하나씩 끈다(앞 터미널을 다 닫은 뒤 다음 셸을 끈다)', () =>
     onWindows(async () => {
       const m = new TerminalManager();
@@ -314,4 +340,37 @@ describe('터미널 관리', () => {
       await disposing;
       expect(mock.ptys.slice(-4).map((f) => f.killed)).toEqual([1, 1, 1, 1]);
     }));
+});
+
+describe('보이지 않는 짧은 실행(runHidden)', () => {
+  it('화면 목록에 넣지 않고 종료 코드를 돌려주며, 프로세스 트리는 끄지 않는다(분리해 띄운 서버가 그 아래에 있다)', async () => {
+    const tm = new TerminalManager();
+    const before = { events: mock.events.length, exec: mock.execCalls.length, ptys: mock.ptys.length };
+    const done = tm.runHidden({ file: 'launcher.exe', args: ['x'], cwd: tmpdir(), env: {} });
+    const f = mock.ptys[before.ptys]!;
+    f.native(0);
+    f.exit(0);
+    await expect(done).resolves.toBe(0);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(f.killed).toBe(1); // pty만 닫는다
+    expect(f.disposed).toBeGreaterThan(0);
+    expect(mock.execCalls.length).toBe(before.exec); // taskkill /T 없음
+    expect(mock.events.slice(before.events).filter(([n]) => n === 'terminal:list')).toEqual([]);
+    expect(tm.list('')).toEqual([]);
+  });
+
+  it('시간 안에 끝나지 않으면 실패하고, 앱을 끌 때는 그 pty의 종료 알림까지 기다린다', async () => {
+    const tm = new TerminalManager();
+    const n = mock.ptys.length;
+    await expect(tm.runHidden({ file: 'launcher.exe', args: [], cwd: tmpdir(), env: {} }, 30)).rejects.toThrow();
+    const f = mock.ptys[n]!;
+    let disposed = false;
+    const quit = tm.disposeAll(2000).then(() => (disposed = true));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(disposed).toBe(false); // 네이티브 종료 알림 전
+    f.native(1);
+    await quit;
+    expect(disposed).toBe(true);
+    expect(f.killed).toBe(1);
+  });
 });

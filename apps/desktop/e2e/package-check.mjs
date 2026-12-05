@@ -70,6 +70,23 @@ await sleep(1500);
 check('NODE_OPTIONS(--require)로 코드 주입 안 됨', !existsSync(marker));
 check('--inspect로 main 프로세스 디버거 열리지 않음', !inspectOpen);
 
+// ── 에이전트 런타임 Herdr: 고정한 버전·원본 그대로, 라이선스·고지 포함, 내려받기 표시 파일(.source)은 빼고 ──
+const herdrDir = join(resources, 'herdr');
+const herdrExe = join(herdrDir, 'herdr.exe');
+const herdrVersion = (() => {
+  try { return execFileSync(herdrExe, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).trim(); } catch (e) { return `ERR ${e.message}`; }
+})();
+const herdrHash = existsSync(herdrExe) ? createHash('sha256').update(readFileSync(herdrExe)).digest('hex') : null;
+check('Herdr 0.9.5가 resources/herdr에 있고 실행됨', /\b0\.9\.5\b/.test(herdrVersion) && readFileSync(join(herdrDir, 'VERSION'), 'utf8').trim() === '0.9.5', { herdrVersion, sha256: herdrHash });
+check(
+  'Herdr 라이선스(Apache-2.0)·ConPTY 고지·conpty.dll이 함께 있고 .source는 없음',
+  /Apache License/.test(readFileSync(join(herdrDir, 'LICENSE'), 'utf8')) &&
+    existsSync(join(herdrDir, 'THIRD-PARTY-NOTICES', 'Microsoft.Windows.Console.ConPTY-LICENSE.txt')) &&
+    existsSync(join(herdrDir, 'conpty', 'conpty.dll')) &&
+    !existsSync(join(herdrDir, '.source')),
+  readdirSync(herdrDir),
+);
+
 // ── Node가 없는 PC용 hook relay: Cadora 실행 파일의 내장 Node로 돈다 ──
 const relayPath = join(resources, 'hook-relay.cjs');
 check('hook relay가 설치판 resources에 있음', existsSync(relayPath), relayPath.replace(homedir(), '~'));
@@ -92,7 +109,7 @@ const got = await new Promise((resolve) => {
     setTimeout(() => { srv.close(); resolve(null); }, 10000);
   });
 });
-check('Node 없는 PC용 relay(내장 Node)가 hook을 전달', got && got.path === '/hooks' && got.token === 'pkgcheck-token' && got.body.includes('Stop'), got && { path: got.path, run: got.run });
+check('Node 없는 PC용 relay(내장 Node)가 hook을 전달(쓰는 필드만, 세션 ID는 뺌)', got && got.path === '/hooks' && got.token === 'pkgcheck-token' && got.body.includes('Stop') && !got.body.includes('pkgcheck'), got && { path: got.path, run: got.run, body: got.body });
 
 // ── app.asar 내용 ──
 const files = asar.listPackage(archive, { isPack: false }).map((f) => f.replace(/\\/g, '/').replace(/^\//, ''));

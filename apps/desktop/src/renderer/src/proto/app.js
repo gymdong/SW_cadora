@@ -680,6 +680,8 @@
   const REAL_STATE = { active: '활성', background: '백그라운드', sleep: '잠자기' };
   const RUN_LABEL = { starting: '시작 중', working: '작업 중', waiting: '내 확인 필요', done: '완료 (아직 안 봄)', idle: '대기', stopped: '중지됨', exited: '종료됨' };
   const runEnded = (r) => r.status === 'exited' || r.status === 'stopped';
+  const OBSERVE_LABEL = { herdr: 'Herdr(화면으로 상태 감지)', hooks: 'Claude Code hooks', process: '프로세스만' };
+  const herdrOn = () => ((R.state.info || {}).agentRuntime === 'herdr');
   const realStatus = w => (realSel === w.id && ui.view === 'home' && w.state !== 'sleep' ? 'active' : w.state);
   function realMeta(w) {
     const parts = [REAL_STATE[realStatus(w)] || w.state, w.type];
@@ -956,11 +958,11 @@
     const files = (RS.files[w.id] || []).slice(0, 8);
     const dls = (RS.downloads[w.id] || []).slice(-3).reverse();
     const others = RS.workspaces.filter(x => x.id !== w.id);
-    const runRows = runs.map(r => `<div class="rrun"><span class="st ${esc(r.status)}">${esc(RUN_LABEL[r.status] || r.status)}</span><span class="grow ellip" title="관찰 수준: ${r.observe === 'hooks' ? 'Claude Code hooks' : '프로세스만'}">${esc(r.taskTitle)}</span>${!runEnded(r) ? `<button class="btn sm" data-act="real-agent-stop" data-id="${esc(r.runId)}">중지</button>` : ''}</div>`).join('');
+    const runRows = runs.map(r => `<div class="rrun"><span class="st ${esc(r.status)}">${esc(RUN_LABEL[r.status] || r.status)}</span><span class="grow ellip" title="관찰 수준: ${OBSERVE_LABEL[r.observe] || r.observe}">${esc(r.taskTitle)}</span>${!runEnded(r) && r.observe === 'herdr' ? `<button class="btn sm" data-act="real-agent-view" data-id="${esc(r.runId)}" title="Herdr 화면을 터미널 탭으로 열어요. 닫아도 에이전트는 계속 돌아요.">보기</button>` : ''}${!runEnded(r) ? `<button class="btn sm" data-act="real-agent-stop" data-id="${esc(r.runId)}">중지</button>` : ''}</div>`).join('');
     const fileRows = files.map(f => `<div class="rfile"><span class="cat ${f.shared ? 'shared' : ''}">${esc(f.label)}</span><code class="grow" title="${esc(f.relativePath)}">${esc(f.relativePath)}</code><span class="src">${f.source === 'watcher' ? '감시' : 'hook'} · ${esc(fmtClock(f.at))}</span></div>`).join('');
     const envRows = w.env.map(e => `<div class="renv"><code class="grow">${esc(e.name)}=${esc(e.masked)}</code><button class="icon-btn" style="width:22px;height:22px" data-act="real-env-del" data-name="${esc(e.name)}" aria-label="삭제">${ico('x', 12)}</button></div>`).join('');
     return `<div class="h-card rcard-scroll">
-      <div class="hc-sec">에이전트 (Claude Code)</div>${runRows || `<div class="rnote">${info.claudeAvailable ? '▶ Claude Code로 이 폴더에서 실행해요. 상태는 hook으로 받아요.' : 'Claude Code를 찾지 못했어요.'}</div>`}
+      <div class="hc-sec">에이전트 (Claude Code)</div>${runRows || `<div class="rnote">${!info.claudeAvailable ? 'Claude Code를 찾지 못했어요.' : herdrOn() ? '▶ Claude Code를 Herdr 안에서 이 폴더로 실행해요. Cadora를 닫아도 계속 돌아요.' : '▶ Claude Code로 이 폴더에서 실행해요. 상태는 hook으로 받아요.'}</div>`}
       <div class="hc-sec">파일 변경 <span class="rnote">상대경로 · 분류만 · .env · 키는 제외</span></div>${fileRows || '<div class="rnote">폴더의 파일을 바꾸면 여기 보여요.</div>'}
       <div class="hc-sec">받은 파일</div>${dls.map(d => `<div class="dl-row">${ico('dl', 13)}<span class="grow ellip" title="${esc(d.savedTo)}">${esc(d.fileName)}</span></div>`).join('') || '<div class="rnote">이 워크스페이스 브라우저에서 받은 파일은 자료 폴더로 가요.</div>'}
       <div class="hc-sec">환경변수 <span class="rnote">${info.secretStore ? '값은 Windows 계정으로 암호화' : '암호화를 쓸 수 없어 저장 불가'}</span></div>${envRows}
@@ -990,9 +992,9 @@
     }
     if (m.type === 'real-agent') {
       return `<h2>Claude Code 실행</h2>
-        <div class="sub">이 워크스페이스 폴더에서 Claude Code를 터미널로 띄워요. 프롬프트는 터미널에 직접 입력해요. 작업 제목은 Cadora 화면에만 쓰여요.</div>
+        <div class="sub">이 워크스페이스 폴더에서 Claude Code를 띄워요. 프롬프트는 터미널(${herdrOn() ? 'Herdr 화면' : '터미널 탭'})에 직접 입력해요. 작업 제목은 Cadora 화면에만 쓰여요.</div>
         <div class="mlabel">작업 제목</div><div class="field-row"><input id="r-title" data-input="r-title" data-norestore data-enter="real-agent-start" value="${esc(m.title || '')}" placeholder="예: 로그인 폼 검증 추가" autocomplete="off"></div>
-        <div class="rnote" style="margin-top:8px">상태(작업 중 · 내 확인 필요 · 완료)는 Claude Code hooks로 받아요. hook 설정은 이 폴더의 .claude/settings.local.json에 넣고 git에서 빼 둬요.</div>
+        <div class="rnote" style="margin-top:8px">${herdrOn() ? 'Herdr 안에서 실행해서 Cadora를 닫아도 계속 돌고, 다시 열면 이어서 보여요. 상태(작업 중 · 내 확인 필요 · 완료)는 Herdr가 화면으로 감지해요. 파일 변경은 Claude Code hooks로도 받아요.' : '상태(작업 중 · 내 확인 필요 · 완료)는 Claude Code hooks로 받아요.'} hook 설정은 이 폴더의 .claude/settings.local.json에 넣고 git에서 빼 둬요.</div>
         ${m.err ? `<div class="merr">${esc(m.err)}</div>` : ''}
         <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn primary" data-act="real-agent-start">실행</button></div>`;
     }
@@ -1063,6 +1065,7 @@
       R.startAgent(realSel, title).then(() => later(80, () => R.focusTerminal(realSel)));
     },
     'real-agent-stop': d => { R.stopAgent(d.id); },
+    'real-agent-view': d => { R.openAgentView(d.id).then(() => later(80, () => R.focusTerminal(realSel))); },
     'real-view': d => { ui.view = d.v; ui.menu = null; },
     'real-auth-tab': d => { ui.authTab = d.t; R.clearAuthMessage(); },
     'real-auth-start': () => { R.login(); },

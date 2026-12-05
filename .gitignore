@@ -24,3 +24,6 @@ Thumbs.db
 
 # local agent state
 .omc/
+
+# Herdr 실행 파일(scripts/fetch-herdr.mjs가 빌드 전에 내려받는다)
+apps/desktop/resources/herdr/
