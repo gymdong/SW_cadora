@@ -7,13 +7,15 @@
  *   Windows 기본 ConPTY는 터미널을 닫거나 셸이 끝날 때마다 conhost.exe가 하나씩 앱을 끌 때까지 남았다
  *   (40번 열고 닫으면 40개). 들어 있는 ConPTY는 같은 순서로 닫아도, 셸이 스스로 끝나도 남지 않는다.
  *   DLL을 불러오지 못하면(백신이 막는 등) 기본 ConPTY로 띄운다.
- * - node-pty 1.1.0은 useConptyDll일 때 출력 중계 Worker(스레드 하나·약 11MB)를 끝내지 않는 경우가 있다
+ * - node-pty(1.1.0, 1.2.0-beta.19)는 useConptyDll일 때 출력 중계 Worker(스레드 하나·약 11MB)를 끝내지 않는 경우가 있다
  *   (셸이 스스로 끝났을 때, 셸을 먼저 끈 뒤 kill()해서 출력이 더 오지 않을 때). 그래서 닫거나 끝나면 직접 끝낸다(releaseConout).
  * - 앱을 끌 때는 터미널을 끈 뒤 node-pty가 종료를 알릴 때까지 기다린다(disposeAll). 알림이 오기 전에 앱 프로세스가 끝나면
  *   Windows에서 Electron이 0xC0000409로 비정상 종료했다(0.4.1, 터미널 2개 이상에서 매번).
  * - pty는 하나씩 닫고, Windows에서는 셸 종료 알림을 받은 뒤에 닫는다(kill). node-pty 1.1.0(Windows)은 셸이 끝나면 다른 스레드에서
  *   프로세스 핸들을 닫고 내부 목록에서 지우는데(잠금 없음), 그 사이에 pty.kill()이 같은 목록을 읽거나 여러 셸이 한꺼번에
  *   끝나면 앱이 드물게 비정상 종료(0xC0000005)했다(터미널 4개를 한꺼번에 끌 때 14번 중 1번).
+ *   셸이 스스로 끝나는 순간 다른 터미널의 크기를 바꾸거나 새 터미널을 띄워도 같았다(경합 시험: 1.1.0은 11번 중 5번).
+ *   1.2.0-beta.19는 이 목록에 잠금을 넣어 고쳤다(같은 시험 20번 중 0번). 그래서 그 버전을 쓰고, 하나씩 닫는 것은 그대로 둔다.
  *   macOS·Linux는 기다리지 않는다: 대화형 셸은 SIGTERM을 무시해서 pty.kill()(SIGHUP)을 불러야 끝난다.
  * - 새 터미널은 화면이 마지막으로 알려 준 크기로 띄운다. 100x28로 띄우고 나중에 줄이면 Claude Code가 처음 그린 화면이
  *   좁은 터미널에서 줄바꿈되어 깨졌다. 화면은 터미널이 하나도 없을 때도 터미널 자리 크기를 알려 준다(setSize).
@@ -110,7 +112,7 @@ export function killTree(pid: number): Promise<void> {
 }
 
 /**
- * 출력 중계 Worker를 끝낸다(node-pty 1.1.0 내부 필드. 버전이 바뀌어 없으면 아무것도 하지 않는다).
+ * 출력 중계 Worker를 끝낸다(node-pty 내부 필드, 1.1.0·1.2.0-beta.19 같음. 버전이 바뀌어 없으면 아무것도 하지 않는다).
  * dispose()는 남은 출력을 1초 기다린 뒤 Worker를 끝내고, 여러 번 불려도 된다.
  */
 export function releaseConout(proc: pty.IPty): void {
@@ -123,7 +125,7 @@ export function releaseConout(proc: pty.IPty): void {
 }
 
 /**
- * node-pty(Windows ConPTY)가 프로세스 종료를 네이티브 쪽에서 알렸는지 본다(1.1.0 내부 필드 `_exitCode`).
+ * node-pty(Windows ConPTY)가 프로세스 종료를 네이티브 쪽에서 알렸는지 본다(내부 필드 `_exitCode`, 1.1.0·1.2.0-beta.19 같음).
  * 화면용 onExit는 출력 파이프가 닫힐 때 오므로 네이티브 알림보다 먼저 올 수 있어 둘 다 본다.
  * 이 구조가 없으면(macOS·Linux, 다른 버전) 기다릴 것이 없다고 본다.
  */
