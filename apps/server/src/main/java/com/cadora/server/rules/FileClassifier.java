@@ -21,7 +21,8 @@ public final class FileClassifier {
         rule("test", "\\.(test|spec)\\.[cm]?[jt]sx?$|^(tests?|__tests__)/"),
         rule("api", "^src/(api|auth|routes|server|services|mail)/"),
         rule("ui", "^src/(pages|components|app|styles|ui)/|\\.(tsx|jsx|css|scss)$"),
-        rule("docs", "\\.(md|mdx)$|^docs/")
+        // .txt는 문서로 보되 CMake 빌드 파일(CMakeLists.txt)은 코드로 남긴다.
+        rule("docs", "\\.(md|mdx)$|^docs/|(?<!(^|/)CMakeLists)\\.txt$")
     );
     private FileClassifier() {}
     public record Result(String category, String excluded) {}

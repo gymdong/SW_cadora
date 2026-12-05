@@ -15,7 +15,8 @@ const classifiers: ReadonlyArray<readonly [Category, (path: string) => boolean]>
   ['test', (p) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(p) || /^(tests?|__tests__)\//.test(p)],
   ['api', (p) => /^src\/(api|auth|routes|server|services|mail)\//.test(p)],
   ['ui', (p) => /^src\/(pages|components|app|styles|ui)\//.test(p) || /\.(tsx|jsx|css|scss)$/.test(p)],
-  ['docs', (p) => /\.(md|mdx)$/.test(p) || /^docs\//.test(p)],
+  // .txt는 문서로 보되 CMake 빌드 파일(CMakeLists.txt)은 코드로 남긴다.
+  ['docs', (p) => /\.(md|mdx)$/.test(p) || /^docs\//.test(p) || (/\.txt$/.test(p) && !/(^|\/)CMakeLists\.txt$/.test(p))],
 ];
 
 export function classify(path: string | null): Classification {
