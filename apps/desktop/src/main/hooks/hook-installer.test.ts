@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -152,4 +153,24 @@ it('preserves incomplete recovery records and settings instead of guessing', asy
   await expect(recoverHookInstall(root)).rejects.toThrow();
   expect(await readFile(target, 'utf8')).toBe('{"user":true}');
   expect(await readFile(journal, 'utf8')).toBe('{');
+});
+
+it.skipIf(process.platform === 'win32')('keeps an orphaned lock after the owner is killed and refuses recovery', async () => {
+  const root = await repo();
+  const dir = join(root, '.claude'); await mkdir(dir);
+  const target = join(dir, 'settings.local.json');
+  const lock = join(dir, '.cadora-hooks.lock');
+  await writeFile(target, '{"user":true}');
+  const child = spawn(process.execPath, ['-e', "require('node:fs').openSync(process.argv[1], 'wx'); process.stdout.write('ready'); setInterval(() => {}, 1000)", lock], { stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    await once(child.stdout, 'data');
+    child.kill('SIGKILL');
+    const [, signal] = await once(child, 'exit');
+    expect(signal).toBe('SIGKILL');
+    await expect(recoverHookInstall(root)).rejects.toThrow();
+    expect(await readFile(lock, 'utf8')).toBe('');
+    expect(await readFile(target, 'utf8')).toBe('{"user":true}');
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
 });
