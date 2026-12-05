@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -17,9 +18,9 @@ const tmp = () => {
   return d;
 };
 
-/** 줄 단위 JSON으로 답하는 가짜 Herdr 소켓. handler가 돌려준 줄들을 보낸다. */
+/** 줄 단위 JSON으로 답하는 가짜 Herdr 소켓. handler가 돌려준 줄들을 보낸다. Windows는 Herdr처럼 named pipe로 연다. */
 function fakeHerdr(handler: (req: { id: string; method: string; params: Record<string, unknown> }, sock: Socket) => unknown[]): Promise<string> {
-  const path = join(tmp(), 'h.sock');
+  const path = process.platform === 'win32' ? `\\\\.\\pipe\\cadora-herdr-test-${randomUUID()}` : join(tmp(), 'h.sock');
   const server = createServer((sock) => {
     let buf = '';
     sock.setEncoding('utf8');
