@@ -26,6 +26,14 @@ describe('classify', () => {
     expect(classify('src/auth/login.ts')).toMatchObject({ cat: 'api' });
     expect(classify('README.md')).toMatchObject({ cat: 'docs' });
   });
+  it('.txt는 문서로 분류하되 CMakeLists.txt는 코드, 앞 규칙(의존성·테스트)이 먼저다', () => {
+    expect(classify('notes/memo.txt')).toMatchObject({ cat: 'docs', label: '문서' });
+    expect(classify('CMakeLists.txt')).toMatchObject({ cat: 'code' });
+    expect(classify('native/CMakeLists.txt')).toMatchObject({ cat: 'code' });
+    expect(classify('docs/CMakeLists.txt')).toMatchObject({ cat: 'docs' });
+    expect(classify('requirements.txt')).toMatchObject({ cat: 'dependency', shared: true });
+    expect(classify('tests/data/input.txt')).toMatchObject({ cat: 'test' });
+  });
   it('감시 제외 경로와 민감 파일은 이벤트를 만들지 않는다', () => {
     expect(classify('node_modules/x/index.js').excluded).toBe('ignored');
     expect(classify('.git/HEAD').excluded).toBe('ignored');
