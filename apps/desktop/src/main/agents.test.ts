@@ -32,7 +32,7 @@ function setup(spawn: (spec: { onExit?: (code: number) => void; env?: Record<str
 }
 
 describe('에이전트 실행 상태', () => {
-  it('/clear(SessionEnd → SessionStart) 뒤에도 실행 중으로 돌아온다 — 종료됨은 프로세스가 끝날 때만 굳는다', async () => {
+  it('켜면 대기, 입력하면 작업 중, /clear 뒤에는 다시 대기 — 종료됨은 프로세스가 끝날 때만 정한다', async () => {
     let onExit: ((code: number) => void) | undefined;
     const { m, hook, unregistered } = setup((spec) => {
       onExit = spec.onExit;
@@ -40,17 +40,21 @@ describe('에이전트 실행 상태', () => {
     });
     const run = await m.start('ws1', { tool: 'claude', taskTitle: '작업' });
     const status = () => m.list('ws1')[0]?.status;
-    hook(run.runId, { kind: 'status', status: 'working' });
-    hook(run.runId, { kind: 'status', status: 'done' });
-    hook(run.runId, { kind: 'status', status: 'exited' }); // SessionEnd(reason: clear)
-    expect(status()).toBe('exited');
-    hook(run.runId, { kind: 'status', status: 'working' }); // 이어지는 SessionStart
+    expect(status()).toBe('starting');
+    hook(run.runId, { kind: 'status', status: 'idle' }); // SessionStart
+    expect(status()).toBe('idle');
+    hook(run.runId, { kind: 'activity' }); // UserPromptSubmit
     expect(status()).toBe('working');
+    hook(run.runId, { kind: 'status', status: 'done' }); // Stop
+    expect(status()).toBe('done');
+    // /clear: SessionEnd는 신호를 만들지 않고(hooks.ts), 이어지는 SessionStart가 대기로 바꾼다
+    hook(run.runId, { kind: 'status', status: 'idle' });
+    expect(status()).toBe('idle');
 
     onExit?.(0); // claude 프로세스가 실제로 끝남
     expect(status()).toBe('exited');
     expect(unregistered).toEqual([run.runId]);
-    hook(run.runId, { kind: 'status', status: 'working' });
+    hook(run.runId, { kind: 'status', status: 'idle' });
     hook(run.runId, { kind: 'activity' });
     expect(status()).toBe('exited');
   });

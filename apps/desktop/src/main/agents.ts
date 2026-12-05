@@ -164,8 +164,8 @@ export class AgentManager {
     this.publish(run);
   }
 
-  // hook → 상태(API.md §4.3). SessionEnd(exited)는 /clear에서도 오고 곧 SessionStart가 이어진다.
-  // 그래서 프로세스가 살아 있는 동안에는 뒤따르는 hook이 상태를 되살린다. '종료됨'을 굳히는 것은 프로세스 종료(onExit)뿐이다.
+  // hook → 상태(API.md §4.3·§5.3). SessionStart는 대기, 입력(UserPromptSubmit)과 파일 변경은 작업 중이다.
+  // SessionEnd는 /clear에서도 와서 상태를 바꾸지 않는다. '종료됨'은 프로세스가 끝날 때(onExit)만 정한다.
   private onHook(e: HookEvent): void {
     const run = this.runs.get(e.runId);
     if (!run || run.ended) return;

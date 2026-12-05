@@ -26,10 +26,17 @@ describe('sanitizeHook (API.md §4.3)', () => {
     expect(sanitizeHook('garbage', ROOT)).toBeNull();
   });
   it('상태 신호를 매핑한다', () => {
-    expect(sanitizeHook({ hook_event_name: 'SessionStart', session_id: 'x' }, ROOT)).toEqual({ kind: 'status', status: 'working' });
+    expect(sanitizeHook({ hook_event_name: 'SessionStart', session_id: 'x', source: 'startup' }, ROOT)).toEqual({ kind: 'status', status: 'idle' });
+    expect(sanitizeHook({ hook_event_name: 'SessionStart', source: 'clear' }, ROOT)).toEqual({ kind: 'status', status: 'idle' });
+    expect(sanitizeHook({ hook_event_name: 'SessionStart' }, ROOT)).toEqual({ kind: 'status', status: 'idle' });
+    // 작업 중 자동 압축 뒤의 SessionStart는 상태를 바꾸지 않는다
+    expect(sanitizeHook({ hook_event_name: 'SessionStart', source: 'compact' }, ROOT)).toBeNull();
+    expect(sanitizeHook({ hook_event_name: 'UserPromptSubmit', prompt: 'x' }, ROOT)).toEqual({ kind: 'activity' });
     expect(sanitizeHook({ hook_event_name: 'Notification', message: 'needs permission' }, ROOT)).toEqual({ kind: 'status', status: 'waiting' });
     expect(sanitizeHook({ hook_event_name: 'Stop' }, ROOT)).toEqual({ kind: 'status', status: 'done' });
-    expect(sanitizeHook({ hook_event_name: 'SessionEnd' }, ROOT)).toEqual({ kind: 'status', status: 'exited' });
+    // /clear에도 와서 실행 종료로 보지 않는다(종료는 프로세스가 끝날 때)
+    expect(sanitizeHook({ hook_event_name: 'SessionEnd', reason: 'clear' }, ROOT)).toBeNull();
+    expect(sanitizeHook({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit' }, ROOT)).toBeNull();
   });
 });
 

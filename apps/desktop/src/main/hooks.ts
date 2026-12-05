@@ -12,7 +12,7 @@ import type { FileCategory } from '../shared/bridge';
 const MAX_BODY = 1024 * 1024;
 
 export type HookSignal =
-  | { kind: 'status'; status: 'working' | 'waiting' | 'done' | 'exited' }
+  | { kind: 'status'; status: 'idle' | 'waiting' | 'done' }
   | { kind: 'activity' }
   | { kind: 'file'; relativePath: string; category: FileCategory; label: string; shared: boolean };
 
@@ -37,9 +37,11 @@ export function sanitizeHook(raw: unknown, root: string): HookSignal | null {
   const r = raw as Record<string, unknown>;
   switch (r['hook_event_name']) {
     case 'SessionStart':
-      return { kind: 'status', status: 'working' };
+      // 켜거나 /clear·/resume한 직후는 입력을 기다린다(대기). 대화 압축(자동 포함) 뒤에도 source: compact로 오는데,
+      // 작업 중에 압축될 수 있어 그때는 상태를 바꾸지 않는다.
+      return r['source'] === 'compact' ? null : { kind: 'status', status: 'idle' };
     case 'UserPromptSubmit':
-      return { kind: 'activity' };
+      return { kind: 'activity' }; // AgentManager가 작업 중으로 바꾼다
     case 'PostToolUse': {
       if (!/^(Edit|Write|MultiEdit)$/.test(String(r['tool_name'] ?? ''))) return null;
       const input = r['tool_input'];
@@ -55,7 +57,8 @@ export function sanitizeHook(raw: unknown, root: string): HookSignal | null {
     case 'Stop':
       return { kind: 'status', status: 'done' };
     case 'SessionEnd':
-      return { kind: 'status', status: 'exited' };
+      // /clear·/resume으로 세션만 바뀔 때도 온다. 실행 종료는 프로세스가 끝날 때(AgentManager)만 정한다.
+      return null;
     default:
       return null;
   }
