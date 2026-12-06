@@ -4,6 +4,7 @@ import { basename, extname, join } from 'node:path';
 import { BrowserWindow, session, shell, WebContentsView } from 'electron';
 import type { LocalWorkspace, Rect, TabInfo } from '@cadora/protocol';
 import { isExternalHttpUrl } from '../security';
+import { downloadName } from './download-name';
 
 type Tab = { id: string; view: WebContentsView; pinned: boolean; workspaceId: string; url: string; title: string; shared?: { id: string; url: string } };
 type SavedTab = LocalWorkspace['settings']['privateTabs'][number];
@@ -72,7 +73,7 @@ export class BrowserManager {
           const dir = this.downloadDirs.get(wsId);
           if (!dir) throw new Error('missing destination');
           mkdirSync(dir, { recursive: true });
-          const filename = basename(item.getFilename().replaceAll('\\', '/')) || 'download';
+          const filename = downloadName(item.getFilename());
           const ext = extname(filename); const stem = filename.slice(0, filename.length - ext.length);
           for (let n = 0; n < 10000; n++) {
             const candidate = join(dir, n ? `${stem} (${n})${ext}` : filename);
