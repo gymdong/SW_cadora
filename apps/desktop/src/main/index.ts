@@ -1,11 +1,14 @@
-import { app, BrowserWindow, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, shell } from 'electron';
 import { join } from 'node:path';
 import { isAllowedAppNavigation, isExternalHttpUrl } from './security';
+import { registerTerminalIpc } from './runtime/terminal-ipc';
 
 // 모든 renderer(앱 화면, 이후 워크스페이스 브라우저 뷰 포함)를 샌드박스로 띄운다. app ready 전에 불러야 한다.
 app.enableSandbox();
 
 const devServerUrl = process.env['ELECTRON_RENDERER_URL'];
+// Workspace and run authorization are unavailable until the workspace lifecycle is integrated.
+const terminalIpc = registerTerminalIpc(ipcMain, async () => { throw new Error('Terminal unavailable'); });
 
 function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
@@ -22,6 +25,7 @@ function createMainWindow(): BrowserWindow {
       sandbox: true,
     },
   });
+  terminalIpc.add(win.webContents);
 
   win.once('ready-to-show', () => win.show());
 

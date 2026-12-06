@@ -17,15 +17,20 @@ type Entry = { owner: string; stream: TerminalStream; subscriptions: Disposable[
 /** Main-process boundary. The caller authenticates owners and resolves workspace/run access. */
 export class TerminalController {
   private readonly entries = new Map<string, Entry>();
+  private readonly closedOwners = new Set<string>();
   constructor(
     private readonly openStream: (owner: string, target: TerminalTarget) => Promise<TerminalStream>,
     private readonly emit: (owner: string, event: TerminalEvent) => void,
   ) {}
 
   async open(owner: string, input: unknown): Promise<{ termId: string }> {
-    if (!owner) throw new Error('Invalid terminal owner');
+    if (!owner || this.closedOwners.has(owner)) throw new Error('Invalid terminal owner');
     const target = terminalTarget(input);
     const stream = await this.openStream(owner, target);
+    if (this.closedOwners.has(owner)) {
+      await stream.close();
+      throw new Error('Terminal owner closed');
+    }
     const termId = randomUUID();
     const entry: Entry = { owner, stream, subscriptions: [] };
     this.entries.set(termId, entry);
@@ -91,5 +96,13 @@ export class TerminalController {
     const { termId, entry } = this.get(owner, id);
     try { entry.closing = entry.stream.close(); await entry.closing; this.forget(termId, entry); }
     catch { entry.closing = undefined; throw new Error('Unable to close terminal'); }
+  }
+
+  async closeOwner(owner: string): Promise<void> {
+    this.closedOwners.add(owner);
+    const closes = [...this.entries.entries()].filter(([, entry]) => entry.owner === owner)
+      .map(([id, entry]) => entry.closing ?? this.close(owner, id));
+    const results = await Promise.allSettled(closes);
+    if (results.some((result) => result.status === 'rejected')) throw new Error('Unable to close all terminals');
   }
 }
