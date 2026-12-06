@@ -14,6 +14,7 @@ afterEach(async () => {
 it('authenticates runs and emits sanitized metadata', async () => {
   const root = await mkdtemp(join(tmpdir(), 'cadora-hook-')); roots.push(root);
   await writeFile(join(root, 'package.json'), '{}');
+  await writeFile(join(root, 'notes.txt'), '');
   const events: HookEvent[] = [];
   const receiver = new HookReceiver((event) => events.push(event)); receivers.push(receiver);
   const token = receiver.register('run-1', root);
@@ -27,6 +28,9 @@ it('authenticates runs and emits sanitized metadata', async () => {
   await post(token, { hook_event_name: 'Stop', prompt: 'private prompt' });
   await vi.waitFor(() => expect(events).toHaveLength(2));
   expect(events[1]).toEqual({ type: 'agent_status', runId: 'run-1', status: 'done', source: 'hook' });
+  await post(token, { hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: { file_path: join(root, 'notes.txt') } });
+  await vi.waitFor(() => expect(events).toHaveLength(3));
+  expect(events[2]).toMatchObject({ type: 'file_change', relativePath: 'notes.txt', category: 'docs' });
   receiver.unregister('run-1');
   expect((await post(token, { hook_event_name: 'Stop' })).status).toBe(401);
 });
@@ -57,4 +61,25 @@ it('routes authenticated Hook metadata ahead of an earlier watcher observation',
     log.mockRestore();
     error.mockRestore();
   }
+});
+
+it('maps session lifecycle hooks without treating session changes as process exits', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cadora-hook-')); roots.push(root);
+  const events: HookEvent[] = [];
+  const receiver = new HookReceiver(event => events.push(event)); receivers.push(receiver);
+  const token = receiver.register('run-lifecycle', root); const url = await receiver.start();
+  const post = (body: unknown) => fetch(url, { method: 'POST', headers: { 'X-Cadora-Run': 'run-lifecycle', 'X-Cadora-Token': token }, body: JSON.stringify(body) });
+  await post({ hook_event_name: 'SessionStart', source: 'startup', session_id: 'private-session', cwd: root });
+  await vi.waitFor(() => expect(events).toHaveLength(1));
+  expect(events[0]).toEqual({ type: 'agent_status', runId: 'run-lifecycle', status: 'idle', source: 'hook' });
+  await post({ hook_event_name: 'SessionStart', source: 'compact', transcript_path: 'private' });
+  await post({ hook_event_name: 'SessionEnd', reason: 'clear' });
+  await post({ hook_event_name: 'UserPromptSubmit', prompt: 'private prompt', session_id: 'private-session' });
+  await vi.waitFor(() => expect(events.length).toBeGreaterThanOrEqual(3));
+  expect(events).toEqual([
+    { type: 'agent_status', runId: 'run-lifecycle', status: 'idle', source: 'hook' },
+    { type: 'agent_activity', runId: 'run-lifecycle', activity: 'user_input' },
+    { type: 'agent_status', runId: 'run-lifecycle', status: 'working', source: 'hook' },
+  ]);
+  expect(JSON.stringify(events)).not.toMatch(/private|cadora-hook/);
 });

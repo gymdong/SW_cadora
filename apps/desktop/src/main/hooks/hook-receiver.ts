@@ -5,18 +5,18 @@ import { classify, privacyCheck } from '@cadora/core';
 import { resolveProjectFile } from '../watcher/project-path';
 
 export type HookEvent =
-  | { type: 'agent_status'; runId: string; status: 'working' | 'waiting' | 'done'; source: 'hook' }
+  | { type: 'agent_status'; runId: string; status: 'idle' | 'working' | 'waiting' | 'done'; source: 'hook' }
   | { type: 'agent_activity'; runId: string; activity: 'user_input' }
-  | { type: 'agent_run'; runId: string; status: 'exited' }
   | { type: 'file_change'; runId: string; relativePath: string; category: string; changeType: 'modified'; source: 'hook:PostToolUse' };
 
-type HookInput = { name: string; filePath?: string; toolName?: string };
+type HookInput = { name: string; source?: string; filePath?: string; toolName?: string };
 
 // Only these fields may survive JSON parsing; prompt, content and tool output are discarded.
 function extractInput(value: unknown): HookInput | null {
   if (!value || typeof value !== 'object') return null;
   const payload = value as Record<string, unknown>;
   if (typeof payload.hook_event_name !== 'string') return null;
+  if (payload.hook_event_name === 'SessionStart') return { name: payload.hook_event_name, source: typeof payload.source === 'string' ? payload.source : undefined };
   if (payload.hook_event_name !== 'PostToolUse') return { name: payload.hook_event_name };
   const input = payload.tool_input;
   if (!input || typeof input !== 'object') return null;
@@ -81,11 +81,15 @@ export class HookReceiver {
     if (this.runs.get(runId) !== run) return;
     let event: HookEvent | undefined;
     switch (input.name) {
-      case 'SessionStart': event = { type: 'agent_status', runId, status: 'working', source: 'hook' }; break;
-      case 'UserPromptSubmit': event = { type: 'agent_activity', runId, activity: 'user_input' }; break;
+      case 'SessionStart': if (input.source !== 'compact') event = { type: 'agent_status', runId, status: 'idle', source: 'hook' }; break;
+      case 'UserPromptSubmit': {
+        if (this.runs.get(runId) !== run) return;
+        const activity: HookEvent = { type: 'agent_activity', runId, activity: 'user_input' };
+        if (privacyCheck(activity).every(result => result.ok)) this.emit(activity);
+        event = { type: 'agent_status', runId, status: 'working', source: 'hook' }; break;
+      }
       case 'Notification': event = { type: 'agent_status', runId, status: 'waiting', source: 'hook' }; break;
       case 'Stop': event = { type: 'agent_status', runId, status: 'done', source: 'hook' }; break;
-      case 'SessionEnd': event = { type: 'agent_run', runId, status: 'exited' }; break;
       case 'PostToolUse': {
         if (!input.toolName || !['Edit', 'Write', 'MultiEdit'].includes(input.toolName) || !input.filePath) break;
         const relativePath = await resolveProjectFile(run.root, input.filePath);
