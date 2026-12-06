@@ -37,3 +37,16 @@ it('queues only allowlisted metadata, rejects sensitive paths, and clears pendin
   vi.advanceTimersByTime(1000);
   expect(emit).toHaveBeenCalledOnce();
 });
+
+it.each(['watcher first', 'hook first'])('preserves deletion near an edit Hook: %s', (order) => {
+  vi.useFakeTimers();
+  const emit = vi.fn();
+  const coalescer = new FileChangeCoalescer(emit);
+  const deletion = { relativePath: 'package.json', category: 'dependency' as const, changeType: 'deleted' as const, branch: 'main', source: 'watcher' as const };
+  const hook = { type: 'file_change' as const, runId: 'run-1', relativePath: 'package.json', category: 'dependency', changeType: 'modified' as const, source: 'hook:PostToolUse' as const };
+  if (order === 'watcher first') { coalescer.accept(deletion); coalescer.accept(hook); }
+  else { coalescer.accept(hook); coalescer.accept(deletion); }
+  vi.advanceTimersByTime(1000);
+  expect(emit.mock.calls.map(([event]) => event)).toEqual([hook, deletion]);
+  coalescer.close();
+});
