@@ -14,6 +14,7 @@ export interface CadoraBridge extends Omit<Partial<CadoraAPI>, 'team' | 'on'> {
     listRemoteWorkspaces(): Promise<(Workspace & { myRole: Role })[]>;
   };
   onAuthChanged(callback: (status: import('@cadora/protocol').CadoraEvents['team:authChanged']['status'] | 'storage_error') => void): () => void;
+  onInviteReceived(callback: (code: string) => void): () => void;
   /** 'win32' | 'darwin' | 'linux' — 운영체제별 화면 처리에 쓴다. */
   readonly platform: string;
   /** @cadora/protocol의 PROTOCOL_VERSION. */

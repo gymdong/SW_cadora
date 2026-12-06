@@ -3,7 +3,7 @@ import type { Member, Role, Workspace, WorkspaceType } from '@cadora/protocol';
 import { TeamConfig } from './TeamConfig';
 
 type Team = Workspace & { myRole: Role };
-export function TeamPanel() {
+export function TeamPanel({ incomingInviteCode = '' }: { incomingInviteCode?: string }) {
   const [teams, setTeams] = useState<Team[]>([]);
   const [selected, setSelected] = useState('');
   const [members, setMembers] = useState<Member[]>([]);
@@ -16,6 +16,16 @@ export function TeamPanel() {
   const [preview, setPreview] = useState('');
   const [message, setMessage] = useState('');
   const current = teams.find((team) => team.id === selected);
+  useEffect(() => {
+    if (!incomingInviteCode) return;
+    let active = true;
+    void window.cadora.team.previewInvite(incomingInviteCode).then((item) => {
+      if (active) { setCode(incomingInviteCode); setPreview(`${item.workspaceName} · ${item.inviterName} · ${item.role} · ${item.expiresAt}`); }
+    }).catch((error: unknown) => {
+      if (active) { setCode(incomingInviteCode); setPreview(''); setMessage(String(error).includes('초대가 만료') ? '초대가 만료되었거나 회수되었습니다.' : '초대를 확인하지 못했습니다.'); }
+    });
+    return () => { active = false; };
+  }, [incomingInviteCode]);
   async function reload() {
     const list = await window.cadora.team.listRemoteWorkspaces();
     setTeams(list);

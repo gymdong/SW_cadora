@@ -7,7 +7,9 @@ export function App() {
   const [code, setCode] = useState<{ userCode: string; verificationUri: string } | null>(null);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
+  const [inviteCode, setInviteCode] = useState('');
   useEffect(() => {
+    const unsubscribeInvite = window.cadora.onInviteReceived(setInviteCode);
     const unsubscribe = window.cadora.onAuthChanged((next) => {
       setStatus(next);
       if (next === 'authenticated') {
@@ -17,7 +19,7 @@ export function App() {
       if (next === 'logged_out') { setCode(null); setMe(null); }
     });
     void window.cadora.team.me().then(setMe).catch(() => setStatus('error'));
-    return unsubscribe;
+    return () => { unsubscribe(); unsubscribeInvite(); };
   }, []);
   async function login() {
     setBusy(true);
@@ -42,6 +44,7 @@ export function App() {
     {status === 'storage_error' && <p>안전한 저장소에 인증 세션을 저장할 수 없습니다.</p>}
     {status === 'error' && <p>로그인을 처리할 수 없습니다. 서버 연결과 운영체제의 안전한 저장소를 확인하세요.</p>}
     {status === 'logout_error' && <p>서버 세션을 폐기하지 못했습니다. 연결을 확인하세요.</p>}
-    {me && <TeamPanel />}
+    {!me && inviteCode && <p>초대를 확인하려면 먼저 로그인하세요.</p>}
+    {me && <TeamPanel incomingInviteCode={inviteCode} />}
   </main>;
 }

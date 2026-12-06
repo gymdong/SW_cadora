@@ -28,6 +28,12 @@ const bridge: CadoraBridge = {
     ipcRenderer.on('team:authChanged', listener);
     return () => ipcRenderer.removeListener('team:authChanged', listener);
   },
+  onInviteReceived: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, code: string) => callback(code);
+    ipcRenderer.on('team:inviteReceived', listener);
+    void ipcRenderer.invoke('team:inviteListenerReady');
+    return () => ipcRenderer.removeListener('team:inviteReceived', listener);
+  },
   platform: process.platform,
   protocolVersion: PROTOCOL_VERSION,
   versions: {
