@@ -258,6 +258,37 @@ describe('터미널 관리', () => {
       expect(taskkilled()).toContain(pw.pid); // 1초 안에 끝나지 않으면 트리로 끈다
     }));
 
+  it('Windows: 같은 터미널을 두 번 끄면(중지 뒤 탭 닫기 등) 이미 끝난 pid·의사 콘솔은 다시 끄지 않는다(그 pid를 다른 프로그램이 쓸 수 있다)', () =>
+    onWindows(async () => {
+      const m = new TerminalManager();
+      const a = m.spawn(spec('agent', 'wsD'));
+      const pa = mock.ptys.at(-1)!;
+      mock.execCalls.length = 0;
+      const stopping = m.stop(a.termId);
+      const closing = m.close(a.termId); // 아직 살아 있을 때 두 번째 끄기가 줄에 선다
+      await vi.advanceTimersByTimeAsync(10);
+      pa.exit(0);
+      pa.native(0);
+      await vi.advanceTimersByTimeAsync(40);
+      await stopping;
+      await closing;
+      expect(taskkilled().filter((p) => p === pa.pid)).toHaveLength(1);
+      expect(pa.killed).toBe(1);
+
+      const v = m.spawn({ ...spec('agent', 'wsD'), systemConpty: true });
+      const pv = mock.ptys.at(-1)!;
+      const stoppingV = m.stop(v.termId);
+      const closingV = m.close(v.termId);
+      await vi.advanceTimersByTimeAsync(10);
+      pv.native(0);
+      pv.exit(0);
+      await vi.advanceTimersByTimeAsync(40);
+      await stoppingV;
+      await closingV;
+      expect(pv.killed).toBe(1);
+      expect(taskkilled()).not.toContain(pv.pid);
+    }));
+
   it('Windows: 여러 터미널을 한꺼번에 닫아도 하나씩 끈다(앞 터미널을 다 닫은 뒤 다음 셸을 끈다)', () =>
     onWindows(async () => {
       const m = new TerminalManager();
@@ -323,6 +354,28 @@ describe('터미널 관리', () => {
       expect(done).toBe(true);
       await disposing;
       expect(m.list('wsQ')).toEqual([]);
+    }));
+
+  it('Windows: 앱을 끌 때는 셸 트리를 한꺼번에 먼저 끄고(터미널이 많아도 시간 안에), 트리는 한 번씩만 끈다', () =>
+    onWindows(async () => {
+      const m = new TerminalManager();
+      const ps: Array<(typeof mock.ptys)[number]> = [];
+      for (let i = 0; i < 3; i++) {
+        m.spawn(spec('shell', 'wsM'));
+        ps.push(mock.ptys.at(-1)!);
+      }
+      mock.execCalls.length = 0;
+      const disposing = m.disposeAll();
+      await vi.advanceTimersByTimeAsync(10);
+      expect([...taskkilled()].sort()).toEqual(ps.map((p) => p.pid).sort());
+      for (const p of ps) {
+        p.exit(0);
+        p.native(0);
+      }
+      await vi.advanceTimersByTimeAsync(100);
+      await disposing;
+      expect(taskkilled()).toHaveLength(3);
+      expect(m.list('wsM')).toEqual([]);
     }));
 
   it('Windows: 종료 알림이 끝내 오지 않아도 정해진 시간 안에 앱 종료 정리를 마친다', () =>

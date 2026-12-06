@@ -16,7 +16,8 @@
  * - node-pty(1.1.0, 1.2.0-beta.19)는 useConptyDll일 때 출력 중계 Worker(스레드 하나·약 11MB)를 끝내지 않는 경우가 있다
  *   (셸이 스스로 끝났을 때, 셸을 먼저 끈 뒤 kill()해서 출력이 더 오지 않을 때). 그래서 닫거나 끝나면 직접 끝낸다(releaseConout).
  * - 앱을 끌 때는 터미널을 끈 뒤 node-pty가 종료를 알릴 때까지 기다린다(disposeAll). 알림이 오기 전에 앱 프로세스가 끝나면
- *   Windows에서 Electron이 0xC0000409로 비정상 종료했다(0.4.1, 터미널 2개 이상에서 매번).
+ *   Windows에서 Electron이 0xC0000409로 비정상 종료했다(0.4.1, 터미널 2개 이상에서 매번). 프로세스 트리는 그때 한꺼번에 끈다
+ *   (하나씩 끄면 터미널 20개에서 3초를 넘겨 같은 비정상 종료가 났다, 0.5.0).
  * - pty는 하나씩 닫고, Windows에서는 셸 종료 알림을 받은 뒤에 닫는다(kill). node-pty 1.1.0(Windows)은 셸이 끝나면 다른 스레드에서
  *   프로세스 핸들을 닫고 내부 목록에서 지우는데(잠금 없음), 그 사이에 pty.kill()이 같은 목록을 읽거나 여러 셸이 한꺼번에
  *   끝나면 앱이 드물게 비정상 종료(0xC0000005)했다(터미널 4개를 한꺼번에 끌 때 14번 중 1번).
@@ -81,6 +82,8 @@ interface Term {
   onExit?: (code: number) => void;
   /** Windows 기본 ConPTY로 띄웠다(닫는 순서가 다르다, kill). */
   systemConpty: boolean;
+  /** 앱을 끌 때 프로세스 트리를 이미 한꺼번에 껐다(disposeAll). kill에서 다시 끄지 않는다. */
+  treeKilled?: boolean;
 }
 
 export interface SpawnSpec {
@@ -154,6 +157,13 @@ export function nativeExitDelivered(proc: pty.IPty): boolean {
 /** 화면용 onExit와 네이티브 종료 알림이 모두 왔다. */
 function exitSettled(t: Term): boolean {
   return !t.info.alive && nativeExitDelivered(t.proc);
+}
+
+/** 이 pty의 프로세스가 끝났다는 것을 안다: 네이티브 종료 알림(Windows, node-pty 내부) 또는 화면용 onExit. */
+function knownExited(t: Term): boolean {
+  const agent = (t.proc as unknown as { _agent?: { _exitCode?: number; _$onProcessExit?: unknown } })._agent;
+  const native = !!agent && typeof agent._$onProcessExit === 'function' && agent._exitCode !== undefined;
+  return native || !t.info.alive;
 }
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -339,6 +349,12 @@ export class TerminalManager {
    */
   private kill(t: Term, until = Infinity): Promise<void> {
     const run = this.killing.then(async () => {
+      // 줄을 기다리는 동안 이미 끝났다(중지 뒤 탭 닫기처럼 같은 터미널을 두 번 끄는 등). 끝난 pid는 다른 프로그램이
+      // 다시 쓸 수 있으므로 트리로 끄지 않는다. 기본 ConPTY의 pty.kill()도 그 pid의 콘솔에 붙은 프로세스를 끄므로 부르지 않는다.
+      if (knownExited(t)) {
+        releaseConout(t.proc);
+        return;
+      }
       const wait = () => Math.max(0, Math.min(KILL_EXIT_WAIT_MS, until - Date.now()));
       if (t.systemConpty) {
         try {
@@ -352,7 +368,7 @@ export class TerminalManager {
         releaseConout(t.proc);
         return;
       }
-      await killTree(t.proc.pid);
+      if (!t.treeKilled) await killTree(t.proc.pid);
       if (process.platform === 'win32') await waitUntil(() => exitSettled(t), wait());
       try {
         t.proc.kill();
@@ -376,6 +392,13 @@ export class TerminalManager {
   async disposeAll(waitMs = QUIT_EXIT_WAIT_MS): Promise<void> {
     const until = Date.now() + waitMs;
     const all = [...this.terms.values()];
+    if (process.platform === 'win32') {
+      // 셸·에이전트의 프로세스 트리는 먼저 한꺼번에 끈다. 하나씩 끄면 터미널마다 0.2초쯤 걸려 많을 때(20개) 시간 안에 다 끄지
+      // 못하고, 종료 알림이 오기 전에 앱이 끝나 0xC0000409로 비정상 종료했다. pty를 닫는 것(kill)은 그대로 하나씩 한다.
+      const live = all.filter((t) => t.info.alive && !t.systemConpty && !knownExited(t));
+      for (const t of live) t.treeKilled = true;
+      await Promise.all(live.map((t) => killTree(t.proc.pid)));
+    }
     await Promise.all(all.map((t) => this.close(t.info.termId, until)));
     await waitUntil(() => all.every(exitSettled) && this.hidden.size === 0, Math.max(0, until - Date.now()));
   }

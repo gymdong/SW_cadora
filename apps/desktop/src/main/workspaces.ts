@@ -5,14 +5,14 @@
  */
 import { app } from 'electron';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import type { CreateWorkspaceInput, LocalWorkspaceView, WorkspaceState, WorkspaceType } from '../shared/bridge';
 import { isReservedEnvName } from './env';
 import { emit } from './events';
 import { isValidEnvName, maskValue } from './rules';
 import { decryptSecret, encryptSecret } from './secrets';
-import { readJson, writeJsonAtomic } from './store';
+import { readJsonFile, writeJsonAtomic } from './store';
 
 export const WORKSPACE_TYPES: WorkspaceType[] = ['과제', '팀 프로젝트', '개인 프로젝트', '기타'];
 
@@ -69,15 +69,31 @@ export function validateName(name: string): string {
 export class WorkspaceManager {
   private readonly file = join(app.getPath('userData'), 'workspaces.json');
   private data: StoreFile;
+  /**
+   * workspaces.json이 있는데 읽지 못했다(깨짐·잠김). 빈 목록으로 시작하지만, 이 목록에 없다는 이유로 다른 데이터
+   * (Herdr 세션 등)를 정리하면 안 된다. 원래 파일은 처음 저장하기 전에 옆에 남긴다(<이름>.broken-<시각>).
+   */
+  readonly loadFailed: boolean;
+  private preserved = false;
 
   constructor() {
-    const loaded = readJson<StoreFile>(this.file, { version: 1, workspaces: [] });
-    this.data = { version: 1, workspaces: Array.isArray(loaded.workspaces) ? loaded.workspaces : [] };
+    const { value: loaded, ok } = readJsonFile<StoreFile | null>(this.file, { version: 1, workspaces: [] });
+    this.loadFailed = !ok;
+    if (!ok) console.warn('[cadora] 워크스페이스 목록 파일을 읽지 못했어요. 빈 목록으로 시작하고, 원래 파일은 저장하기 전에 옆에 남겨요.');
+    this.data = { version: 1, workspaces: Array.isArray(loaded?.workspaces) ? loaded.workspaces : [] };
     // 앱을 새로 켜면 실행 중이던 화면은 없으므로 active였던 워크스페이스는 background로 돌린다.
     for (const w of this.data.workspaces) if (w.state === 'active') w.state = 'background';
   }
 
   private save(): void {
+    if (this.loadFailed && !this.preserved) {
+      this.preserved = true;
+      try {
+        if (existsSync(this.file)) copyFileSync(this.file, `${this.file}.broken-${Date.now()}`);
+      } catch {
+        /* 남기지 못해도 저장은 한다 */
+      }
+    }
     writeJsonAtomic(this.file, this.data);
     emit('workspace:changed', this.list());
   }

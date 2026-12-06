@@ -26,14 +26,15 @@ export const NESTED_EXCLUDED_DIRS = ['node_modules', '.git', '.next', 'dist', 'c
 /** @parcel/watcher에 넘기는 형태(Windows 구분자 \\ 포함). 폴더 자체와 그 안을 모두 뺀다(처음 훑을 때도 들어가지 않는다). */
 export const NESTED_EXCLUDED_RE = new RegExp(`(?:^|[\\\\/])(?:${NESTED_EXCLUDED_DIRS.map((d) => d.replace(/\./g, '\\.')).join('|')})(?:[\\\\/]|$)`);
 
-const IGNORED = [new RegExp(`(^|\\/)(${NESTED_EXCLUDED_DIRS.map((d) => d.replace(/\./g, '\\.')).join('|')})\\/`), /^(build|out|release)\//];
+// 제외·민감 파일 규칙은 대소문자를 가리지 않는다: Windows·macOS 파일 시스템은 .ENV와 .env를 같은 파일로 본다.
+const IGNORED = [new RegExp(`(^|\\/)(${NESTED_EXCLUDED_DIRS.map((d) => d.replace(/\./g, '\\.')).join('|')})\\/`, 'i'), /^(build|out|release)\//i];
 const SENSITIVE = [
-  /(^|\/)\.env$/,
-  /(^|\/)\.env\.(?!example$)[^/]+$/,
-  /\.(pem|key|p12|pfx)$/,
-  /(^|\/)id_(rsa|ed25519)/,
-  /(^|\/)secrets?\//,
-  /(^|\/)credentials/,
+  /(^|\/)\.env$/i,
+  /(^|\/)\.env\.(?!example$)[^/]+$/i,
+  /\.(pem|key|p12|pfx)$/i,
+  /(^|\/)id_(rsa|ed25519)/i,
+  /(^|\/)secrets?\//i,
+  /(^|\/)credentials/i,
 ];
 const CLASSIFIERS: Array<[FileCategory, (p: string) => boolean]> = [
   ['db-schema', (p) => /(^|\/)schema\.prisma$/.test(p) || /(^|\/)migrations?\//.test(p) || /\.sql$/.test(p)],

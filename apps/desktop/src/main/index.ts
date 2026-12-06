@@ -229,14 +229,16 @@ void app.whenReady().then(async () => {
   loadApp(win);
 
   cleanup = async () => {
-    // Herdr 서버·에이전트는 끄지 않는다(FR-04). 구독만 끊고 실행 목록을 저장한다.
-    agents.dispose();
+    // Herdr 서버·에이전트는 끄지 않는다(FR-04). 구독만 끊고 실행 목록을 저장한다. 시작 중인 실행은 (최대 3초) 기다렸다가
+    // 저장하는데, 그동안 터미널 정리도 함께 진행한다(전체 제한 5초 안에).
+    const agentsDone = agents.dispose().catch(() => undefined); // 기다리는 동안 실패해도 처리되지 않은 거부가 되지 않게
     auth.dispose();
     await backend.stop();
     browser.flush();
     await terminals.disposeAll();
     await watcher.disposeAll();
     await hooks.stop();
+    await agentsDone;
   };
 
   win.on('closed', () => {

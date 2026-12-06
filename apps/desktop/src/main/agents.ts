@@ -15,7 +15,7 @@
  * - 작업 제목은 Cadora의 메타데이터일 뿐 명령줄로 넘기지 않는다(명령 주입 방지). 프롬프트는 사용자가 터미널(Herdr 화면)에 직접 입력한다.
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { AgentRunInfo, AgentStatus } from '../shared/bridge';
 import { baseEnv, EXE_CWD_GUARD, setEnvVar, withWorkspaceEnv } from './env';
@@ -25,6 +25,7 @@ import type { TerminalManager } from './terminals';
 import { mergeHookSettings } from './hook-settings';
 import { mapHerdrStatus, sessionName, type HerdrHost, type HerdrPaneEvent, type HerdrPaneRef } from './herdr';
 import { newId, validateName, type WorkspaceManager } from './workspaces';
+import { writeJsonAtomic } from './store';
 
 export function which(cmd: string): Promise<string | null> {
   return new Promise((resolve) => {
@@ -98,6 +99,8 @@ interface Run {
   stopRequested?: boolean;
   /** Herdr로 띄운 실행: 세션·창 ID와 이벤트 구독을 끊는 함수 */
   herdr?: HerdrPaneRef & { unwatch?: () => void };
+  /** Herdr에 잠깐 묻지 못했을 때 다시 묻는 타이머와 그 간격(ms) */
+  retry?: { timer: NodeJS.Timeout | null; delay: number };
 }
 
 /** Cadora를 다시 켰을 때 이어서 보여 줄 Herdr 실행(userData/herdr/runs.json). 토큰·환경변수·절대경로는 넣지 않는다. */
@@ -118,7 +121,7 @@ export interface RunStore {
   save(runs: SavedRun[]): void;
 }
 
-/** runs.json 파일 저장소. 깨진 파일은 빈 목록으로 본다. 임시 파일에 쓴 뒤 이름을 바꾼다. */
+/** runs.json 파일 저장소. 깨진 파일은 빈 목록으로 본다. 임시 파일에 쓰고 디스크에 내린 뒤 이름을 바꾼다. */
 const SAVED_STATUS = new Set(['starting', 'working', 'waiting', 'done', 'idle']);
 const HERDR_REF = /^[A-Za-z0-9:_-]{1,64}$/;
 
@@ -159,10 +162,7 @@ export function fileRunStore(file: string): RunStore {
       }
     },
     save(runs) {
-      mkdirSync(dirname(file), { recursive: true });
-      const tmp = `${file}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ version: 1, runs }, null, 2), 'utf8');
-      renameSync(tmp, file);
+      writeJsonAtomic(file, { version: 1, runs });
     },
   };
 }
@@ -186,6 +186,15 @@ export class AgentManager {
   /** 워크스페이스별로 열려 있는 Herdr 화면 터미널 */
   private readonly views = new Map<string, string>();
   private saveTimer: NodeJS.Timeout | null = null;
+  /**
+   * runs.json에서 읽었지만 아직 Herdr에 묻지 않은 실행(null: 아직 읽지 않음). 저장할 때 그대로 남긴다:
+   * Herdr를 쓸 수 없는 채로 켰거나 다시 켜는 중에 껐을 때 지난 실행을 목록에서 지우면 다음에 켜도 보이지 않는다.
+   */
+  private unrestored: SavedRun[] | null = null;
+  /** 시작 중인 Herdr 실행(앱을 끌 때 기다렸다가 저장한다) */
+  private readonly starting = new Set<Promise<void>>();
+  /** 앱을 끄는 중: 새 실행을 받지 않고 구독·화면을 새로 열지 않는다. */
+  private disposed = false;
 
   constructor(
     private readonly workspaces: WorkspaceManager,
@@ -274,6 +283,7 @@ export class AgentManager {
   }
 
   async start(wsId: string, input: { tool: 'claude'; taskTitle: string }): Promise<AgentRunInfo> {
+    if (this.disposed) throw new Error('Cadora를 끄는 중이에요.');
     if (input.tool !== 'claude') throw new Error('지금은 Claude Code만 실행할 수 있어요.');
     if (!this.claudePath) await this.ready; // 앱을 막 켠 직후: claude 찾기가 끝날 때까지
     if (!this.claudePath) throw new Error('Claude Code(claude)를 찾지 못했어요. 설치 후 Cadora를 다시 켜 주세요.');
@@ -294,19 +304,31 @@ export class AgentManager {
     };
     this.runs.set(runId, run);
     if (this.herdr?.available) {
+      const starting = this.startInHerdr(run, ws.localPath, env);
+      this.starting.add(starting);
       try {
-        await this.startInHerdr(run, ws.localPath, env);
+        await starting;
         this.publish(run);
         this.saveNow();
         this.prune(wsId);
+        // 시작하는 동안 중지를 눌렀다: 창이 생겼으니 지금 멈춘다.
+        if (run.stopRequested) await this.stop(runId);
         return { ...run.info };
       } catch (err) {
+        if (this.disposed) {
+          // 끄는 중에는 node-pty로 바꿔 띄우지 않는다.
+          this.runs.delete(runId);
+          this.hooks.unregister(runId);
+          throw err;
+        }
         // Herdr가 실패하면 이 실행은 node-pty로 띄운다(ARCHITECTURE §7.1 S2의 대체 경로).
         console.warn('[cadora] Herdr로 에이전트를 띄우지 못해 node-pty로 띄워요:', err instanceof Error ? err.message : String(err));
         run.herdr?.unwatch?.();
         run.herdr = undefined;
         run.info.observe = observe;
         run.info.termId = '';
+      } finally {
+        this.starting.delete(starting);
       }
     }
     const spawnSpec =
@@ -338,6 +360,8 @@ export class AgentManager {
     run.info.termId = term.termId;
     this.publish(run);
     this.prune(wsId);
+    // 시작하는 동안 중지를 눌렀다
+    if (run.stopRequested && !run.ended) void this.terminals.stop(term.termId).catch(() => undefined);
     return { ...run.info };
   }
 
@@ -349,6 +373,8 @@ export class AgentManager {
     const ref = await herdr.start({ wsId: run.info.wsId, cwd, env, command, label: `Claude Code · ${run.info.taskTitle}` });
     run.herdr = { ...ref };
     run.info.observe = 'herdr';
+    // 끄는 중이거나 시작하는 동안 중지를 눌렀다: 구독·화면은 열지 않는다(저장·중지는 start가 한다).
+    if (this.disposed || run.stopRequested) return;
     this.watchHerdr(run);
     try {
       run.info.termId = await this.openView(run);
@@ -388,11 +414,17 @@ export class AgentManager {
     try {
       st = await herdr.inspect(ref);
     } catch {
-      return; // 잠깐 묻지 못하면 다음 이벤트를 기다린다
+      // 잠깐 묻지 못했다. 구독이 끊긴 뒤(gone)라면 다음 이벤트가 오지 않으므로 조금 있다 다시 묻는다.
+      if (rewatch) this.retryLater(run);
+      return;
     }
     if (run.ended) return;
+    this.clearRetry(run);
     if (!st.server || !st.pane) {
       this.endHerdr(run, run.stopRequested ? 'stopped' : 'exited');
+      // 서버가 꺼졌으면 세션 폴더도 지운다: 남겨 두면 이 워크스페이스에서 다음에 시작할 때 Herdr가 지난 창 배치를
+      // 셸로 되살려 세션이 비지 않는다. 서버가 있으면 빈 세션일 때만 끈다.
+      void this.dropIfEmpty(run).catch(() => undefined);
       return;
     }
     if (!st.pane.alive) {
@@ -409,9 +441,27 @@ export class AgentManager {
     if (rewatch) this.watchHerdr(run);
   }
 
+  /** Herdr에 잠깐 묻지 못했다: 조금 있다(점점 길게, 최대 1분) 다시 묻고, 되면 다시 구독한다. */
+  private retryLater(run: Run): void {
+    if (run.ended || this.disposed || run.retry?.timer) return;
+    const delay = Math.min((run.retry?.delay ?? 1000) * 2, 60_000);
+    const timer = setTimeout(() => {
+      if (run.retry) run.retry.timer = null;
+      void this.reconcile(run, true);
+    }, delay);
+    timer.unref?.();
+    run.retry = { timer, delay };
+  }
+
+  private clearRetry(run: Run): void {
+    if (run.retry?.timer) clearTimeout(run.retry.timer);
+    run.retry = undefined;
+  }
+
   private endHerdr(run: Run, status: 'stopped' | 'exited'): void {
     if (run.ended) return;
     run.ended = true;
+    this.clearRetry(run);
     run.herdr?.unwatch?.();
     this.hooks.unregister(run.info.runId);
     this.setStatus(run, status);
@@ -500,7 +550,12 @@ export class AgentManager {
   async restore(): Promise<void> {
     const herdr = this.herdr;
     if (!herdr?.available || !this.store) return;
-    for (const p of this.store.load()) {
+    const pending = this.pendingSaved();
+    for (const p of [...pending]) {
+      if (this.disposed) return;
+      if (!this.workspaces.has(p.wsId) && this.workspaces.loadFailed) continue; // 워크스페이스 목록을 읽지 못했다: 세션을 끄지 않고 그대로 둔다
+      // 이 실행은 이제 아래에서 실행 목록(runs)으로 옮기거나 정리한다.
+      pending.splice(pending.indexOf(p), 1);
       if (this.runs.has(p.runId)) continue;
       if (!this.workspaces.has(p.wsId)) {
         void herdr.removeSession(p.session).catch(() => undefined);
@@ -522,14 +577,23 @@ export class AgentManager {
         herdr: { session: p.session, paneId: p.paneId, tabId: p.tabId },
       };
       this.runs.set(p.runId, run);
-      const st = await herdr.inspect(run.herdr!).catch(() => null);
-      if (!st?.server || !st.pane || !st.pane.alive) {
+      const st = await herdr.inspect(run.herdr!).catch(() => undefined);
+      // 묻는 동안 끄기 시작했거나, 사용자가 중지했거나, 워크스페이스를 지웠다.
+      if (this.disposed) return;
+      if (run.ended || this.runs.get(p.runId) !== run) continue;
+      if (!st) {
+        // 잠깐 묻지 못했다(서버가 느림 등): 끝난 것으로 보지 않고 저장한 상태로 보이다가 조금 있다 다시 묻는다.
+        this.publish(run);
+        this.retryLater(run);
+        continue;
+      }
+      if (!st.server || !st.pane || !st.pane.alive) {
         // Cadora가 꺼져 있는 동안 끝났다(PC를 다시 켰으면 서버도 없다).
         run.ended = true;
         run.info.status = 'exited';
         const ref = run.herdr!;
-        if (st?.server && st.pane) void herdr.close(ref).then(() => this.dropIfEmpty(run)).catch(() => undefined);
-        else if (st) void this.dropIfEmpty(run).catch(() => undefined);
+        if (st.server && st.pane) void herdr.close(ref).then(() => this.dropIfEmpty(run)).catch(() => undefined);
+        else void this.dropIfEmpty(run).catch(() => undefined);
         this.publish(run);
         continue;
       }
@@ -540,6 +604,11 @@ export class AgentManager {
       this.publish(run);
     }
     this.saveNow();
+  }
+
+  private pendingSaved(): SavedRun[] {
+    if (this.unrestored === null) this.unrestored = this.store ? this.store.load() : [];
+    return this.unrestored;
   }
 
   /** 아직 도는 Herdr 실행을 저장한다(상태가 자주 바뀌므로 모아서). */
@@ -563,6 +632,8 @@ export class AgentManager {
       const { runId, wsId, taskTitle, status, startedAt, lastActivityAt } = r.info;
       live.push({ runId, wsId, taskTitle, status, startedAt, lastActivityAt, session: r.herdr.session, paneId: r.herdr.paneId, tabId: r.herdr.tabId });
     }
+    // 아직 Herdr에 묻지 않은 지난 실행은 그대로 남긴다(Herdr를 쓸 수 없는 채로 켰거나 다시 켜는 중이다).
+    for (const p of this.pendingSaved()) if (!this.runs.has(p.runId)) live.push(p);
     try {
       this.store.save(live);
     } catch (e) {
@@ -582,6 +653,11 @@ export class AgentManager {
   async stop(runId: string): Promise<void> {
     const run = this.runs.get(runId);
     if (!run) return;
+    if (!run.herdr && !run.info.termId) {
+      // 아직 시작 중(Herdr 창·터미널을 띄우기 전): 시작이 끝나면 start가 바로 멈춘다.
+      if (!run.ended) run.stopRequested = true;
+      return;
+    }
     if (run.herdr) {
       if (run.ended || !this.herdr) return;
       run.stopRequested = true;
@@ -608,6 +684,7 @@ export class AgentManager {
     for (const [id, r] of this.runs) {
       if (r.info.wsId === wsId) {
         this.hooks.unregister(id);
+        this.clearRetry(r);
         r.herdr?.unwatch?.();
         this.runs.delete(id);
       }
@@ -618,9 +695,21 @@ export class AgentManager {
     if (this.herdr?.available) await this.herdr.removeSession(sessionName(wsId)).catch(() => undefined);
   }
 
-  /** 앱을 끌 때: 구독만 끊는다. Herdr 서버와 에이전트는 계속 돈다(FR-04). */
-  dispose(): void {
+  /**
+   * 앱을 끌 때: 시작 중인 Herdr 실행은 (최대 waitMs) 기다렸다가 저장하고, 구독만 끊는다. Herdr 서버와 에이전트는 계속 돈다(FR-04).
+   * 기다리지 않으면 창은 Herdr에 생겼는데 실행 목록에는 없어 다음에 켜도 보이지 않을 수 있다.
+   */
+  async dispose(waitMs = 3000): Promise<void> {
+    this.disposed = true;
+    if (this.starting.size) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([Promise.allSettled([...this.starting]), new Promise<void>((r) => (timer = setTimeout(r, waitMs)))]);
+      clearTimeout(timer);
+    }
     this.saveNow();
-    for (const r of this.runs.values()) r.herdr?.unwatch?.();
+    for (const r of this.runs.values()) {
+      this.clearRetry(r);
+      r.herdr?.unwatch?.();
+    }
   }
 }

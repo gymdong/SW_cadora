@@ -63,6 +63,14 @@ describe('classify', () => {
     }
     expect(NESTED_EXCLUDED_RE.flags).toBe(''); // @parcel/watcher는 플래그가 있는 정규식을 받지 않는다
   });
+  it('민감 파일·제외 경로는 대소문자를 가리지 않는다(Windows는 .ENV와 .env가 같은 파일)', () => {
+    for (const p of ['.ENV', '.Env.local', 'KEY.PEM', 'certs/Server.Key', 'Secrets/a.txt', 'config/Credentials.json', '.ssh/ID_RSA'])
+      expect(classify(p).excluded, p).toBe('sensitive');
+    for (const p of ['Node_Modules/x/index.js', 'packages/a/.GIT/config', 'Release/app.dll', 'Build/x.obj', 'packages/a/Dist/x.js'])
+      expect(classify(p).excluded, p).toBe('ignored');
+    expect(classify('src/Build/index.ts').excluded).toBeUndefined(); // 맨 위가 아니면 소스 폴더 이름일 수 있다
+  });
+
   it('.env.example은 민감 파일이 아니라 인프라 변경이다', () => {
     expect(classify('.env.example')).toMatchObject({ cat: 'infra' });
   });

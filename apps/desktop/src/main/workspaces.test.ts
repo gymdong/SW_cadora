@@ -1,10 +1,39 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('electron', () => ({ app: { getPath: () => tmpdir() }, safeStorage: { isEncryptionAvailable: () => false } }));
+const paths = vi.hoisted(() => ({ userData: '' }));
+vi.mock('electron', () => ({ app: { getPath: () => paths.userData || tmpdir() }, safeStorage: { isEncryptionAvailable: () => false } }));
 vi.mock('./events', () => ({ emit: () => undefined }));
 
-const { safeFolderName } = await import('./workspaces');
+const { safeFolderName, WorkspaceManager } = await import('./workspaces');
+
+describe('워크스페이스 목록 파일(workspaces.json)', () => {
+  it('깨진 파일이면 빈 목록으로 시작하되 읽지 못했다고 알리고, 처음 저장하기 전에 원래 파일을 옆에 남긴다', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cadora-ws-store-'));
+    paths.userData = dir;
+    try {
+      const file = join(dir, 'workspaces.json');
+      const broken = '\0'.repeat(64); // 전원이 꺼진 뒤 흔한 모양(내용 대신 0으로 찬 파일)
+      writeFileSync(file, broken);
+      const m = new WorkspaceManager();
+      expect(m.all()).toEqual([]);
+      expect(m.loadFailed).toBe(true);
+      m.create({ name: '새 작업', type: '과제', localPath: join(dir, 'ws') });
+      const kept = readdirSync(dir).filter((f) => f.startsWith('workspaces.json.broken-'));
+      expect(kept).toHaveLength(1);
+      expect(readFileSync(join(dir, kept[0]!), 'utf8')).toBe(broken);
+      expect(JSON.parse(readFileSync(file, 'utf8')).workspaces).toHaveLength(1);
+      // 파일이 없으면(처음 켬) 읽지 못한 것이 아니다
+      paths.userData = join(dir, 'fresh');
+      expect(new WorkspaceManager().loadFailed).toBe(false);
+    } finally {
+      paths.userData = '';
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('워크스페이스 폴더 이름', () => {
   it('Windows 장치 이름은 확장자·대소문자와 관계없이 앞에 _를 붙인다', () => {
