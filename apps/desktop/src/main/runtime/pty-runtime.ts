@@ -10,6 +10,7 @@ const execFileAsync = promisify(execFile);
 const BASE_ENV = new Set(['systemroot', 'windir', 'comspec', 'path', 'pathext', 'temp', 'tmp', 'userprofile', 'username', 'homedrive', 'homepath', 'appdata', 'localappdata', 'programdata', 'programfiles', 'programfiles(x86)', 'psmodulepath', 'systemdrive', 'number_of_processors', 'processor_architecture', 'os', 'home', 'user', 'shell', 'lang', 'tmpdir']);
 const NETWORK_ENV = new Set(['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'ssl_cert_file', 'ssl_cert_dir', 'node_extra_ca_certs']);
 const reservedWorkspaceEnv = (key: string): boolean => BASE_ENV.has(key.toLowerCase()) || key.toLowerCase().startsWith('cadora_') || key.toLowerCase() === 'nodefaultcurrentdirectoryinexepath';
+const reservedAgentEnv = (key: string): boolean => BASE_ENV.has(key.toLowerCase()) || key.toLowerCase() === 'nodefaultcurrentdirectoryinexepath';
 
 type Disposable = { dispose(): void };
 type ProcessEntry = { workspaceId: string; process: pty.IPty; stopping?: Promise<void> };
@@ -30,7 +31,7 @@ export class PtyRuntime {
   }
 
   async startAgent(opts: { wsId: string; runId: string; tool: 'claude-code' | 'codex'; cwd: string; env: Record<string, string>; args?: string[] }): Promise<{ handle: string }> {
-    if (!opts.runId || (opts.tool !== 'claude-code' && opts.tool !== 'codex')) throw new Error('Invalid agent');
+    if (!opts.runId || (opts.tool !== 'claude-code' && opts.tool !== 'codex') || Object.keys(opts.env).some(reservedAgentEnv)) throw new Error('Invalid agent');
     return this.start(opts.wsId, opts.cwd, opts.tool === 'claude-code' ? 'claude' : 'codex', opts.args ?? [], opts.env);
   }
 
