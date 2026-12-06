@@ -8,6 +8,8 @@ import { terminalData, terminalSize } from './terminal-input';
 
 const execFileAsync = promisify(execFile);
 const BASE_ENV = new Set(['systemroot', 'windir', 'comspec', 'path', 'pathext', 'temp', 'tmp', 'userprofile', 'username', 'homedrive', 'homepath', 'appdata', 'localappdata', 'programdata', 'programfiles', 'programfiles(x86)', 'psmodulepath', 'systemdrive', 'number_of_processors', 'processor_architecture', 'os', 'home', 'user', 'shell', 'lang', 'tmpdir']);
+const NETWORK_ENV = new Set(['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'ssl_cert_file', 'ssl_cert_dir', 'node_extra_ca_certs']);
+const reservedWorkspaceEnv = (key: string): boolean => BASE_ENV.has(key.toLowerCase()) || key.toLowerCase().startsWith('cadora_') || key.toLowerCase() === 'nodefaultcurrentdirectoryinexepath';
 
 type Disposable = { dispose(): void };
 type ProcessEntry = { workspaceId: string; process: pty.IPty; stopping?: Promise<void> };
@@ -21,7 +23,7 @@ export class PtyRuntime {
   private disposed = false;
 
   async ensureWorkspace(ws: { id: string; cwd: string; env: Record<string, string> }): Promise<void> {
-    if (this.disposed || !ws.id || !isAbsolute(ws.cwd) || this.workspaces.has(ws.id)) throw new Error('Invalid workspace');
+    if (this.disposed || !ws.id || !isAbsolute(ws.cwd) || this.workspaces.has(ws.id) || Object.keys(ws.env).some(reservedWorkspaceEnv)) throw new Error('Invalid workspace');
     const root = await realpath(ws.cwd);
     if (this.disposed || this.workspaces.has(ws.id)) throw new Error('Invalid workspace');
     this.workspaces.set(ws.id, { root, env: { ...ws.env } });
@@ -54,8 +56,9 @@ export class PtyRuntime {
     if (inside === '..' || inside.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) || isAbsolute(inside)) throw new Error('Working directory outside workspace');
     if (this.workspace(wsId) !== ws) throw new Error('Workspace not found');
     const env: Record<string, string> = Object.create(null) as Record<string, string>;
-    for (const [key, value] of Object.entries(process.env)) if (BASE_ENV.has(key.toLowerCase()) && value !== undefined) env[key] = value;
+    for (const [key, value] of Object.entries(process.env)) if ((BASE_ENV.has(key.toLowerCase()) || NETWORK_ENV.has(key.toLowerCase())) && value !== undefined) env[key] = value;
     Object.assign(env, ws.env, extra);
+    if (process.platform === 'win32') env.NoDefaultCurrentDirectoryInExePath = '1';
     const child = pty.spawn(file, args, { cwd: resolve(actual), env, cols: 80, rows: 24, name: 'xterm-256color' });
     const handle = randomUUID();
     const entry: ProcessEntry = { workspaceId: wsId, process: child };
