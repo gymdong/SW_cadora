@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { link, lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
+import { link, lstat, mkdir, open, realpath, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -72,20 +72,15 @@ async function locked<T>(root: string, action: (dir: string) => Promise<T>): Pro
   }
 }
 
-async function atomicWrite(path: string, before: Buffer | null, content: string): Promise<void> {
+async function createSettings(path: string, content: string): Promise<void> {
   const temp = join(dirname(path), `.cadora-${randomUUID()}.tmp`);
   const file = await open(temp, 'wx', 0o600);
   try {
-    if (before) await file.chmod((await lstat(path)).mode & 0o777);
     await file.writeFile(content, 'utf8');
     await file.sync();
     await file.close();
-    const current = await regularFile(path);
-    if (before === null ? current !== null : current === null || !before.equals(current)) throw new Error('Settings changed during update');
-    // A hard link fails if another process created the destination after the
-    // comparison. rename() would silently replace that new user file.
-    if (before === null) await link(temp, path);
-    else await rename(temp, path);
+    // A hard link fails if another process created the destination.
+    await link(temp, path);
   } finally {
     await file.close().catch(() => {});
     await rm(temp, { force: true });
@@ -119,6 +114,9 @@ export async function installHooks(root: string, relayPath: string): Promise<Hoo
     const newHooks = merged.hooks as Record<string, unknown[]>;
     const added = Object.keys(newHooks).filter((name) => (newHooks[name]?.length ?? 0) > (oldHooks[name]?.length ?? 0));
     if (await gitOutput(actualRoot, ['ls-files', '--', settingsPath])) throw new Error('Settings file is tracked');
+    // No portable compare-and-swap exists for replacement of a file that an
+    // unrelated editor may change without taking our lock.
+    if (before !== null) throw new Error('Existing Hook settings require manual management');
     const exclude = resolve(actualRoot, await gitOutput(actualRoot, ['rev-parse', '--git-path', 'info/exclude']));
     const originalExclude = await regularFile(exclude);
     if (originalExclude === null) throw new Error('Git exclude unavailable');
@@ -137,44 +135,17 @@ export async function installHooks(root: string, relayPath: string): Promise<Hoo
       const content = `${JSON.stringify(merged, null, 2)}\n`;
       const journal: InstallJournal = { version: 1, receipt, before: digest(before), after: digest(Buffer.from(content)) };
       await createJournal(dir, journal);
-      await atomicWrite(target, before, content);
+      await createSettings(target, content);
     }
     return receipt;
   });
 }
 
-/** Remove only entries this receipt added; leave the Git ignore rule in place. */
+/** Removal is disabled until replacement of existing settings can be made safe. */
 export async function removeHooks(receipt: HookInstallReceipt): Promise<void> {
   if (!receipt.added.length) return;
-  await locked(receipt.root, async (dir) => {
-    const target = join(dir, 'settings.local.json');
-    const before = await regularFile(target);
-    if (!before) return;
-    const settings = parseSettings(before);
-    const template = mergeHookSettings({}, receipt.relayPath).hooks as Record<string, unknown[]>;
-    const hooks = settings.hooks;
-    if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) throw new Error('Invalid Hook settings');
-    const result = { ...(hooks as Record<string, unknown>) };
-    for (const name of receipt.added) {
-      if (!Object.hasOwn(template, name) || !Array.isArray(result[name])) throw new Error('Invalid Hook receipt or settings');
-      const expected = JSON.stringify(template[name][0]);
-      const entries = result[name] as unknown[];
-      const matches = entries.filter((entry) => JSON.stringify(entry) === expected);
-      if (matches.length > 1) throw new Error('Ambiguous Hook entry');
-      result[name] = entries.filter((entry) => JSON.stringify(entry) !== expected);
-    }
-    const content = `${JSON.stringify({ ...settings, hooks: result }, null, 2)}\n`;
-    const journal = await readJournal(dir);
-    if (journal) {
-      if (JSON.stringify(journal.receipt) !== JSON.stringify(receipt)) throw new Error('Hook receipt mismatch');
-      const path = join(dir, journalName);
-      const original = await regularFile(path);
-      if (!original) throw new Error('Hook journal missing');
-      await atomicWrite(path, original, JSON.stringify({ ...journal, removal: { before: digest(before), after: digest(Buffer.from(content)) } }));
-    }
-    await atomicWrite(target, before, content);
-    if (journal) await rm(join(dir, journalName));
-  });
+  // Removing owned entries would also replace an existing user settings file.
+  throw new Error('Hook removal requires manual management');
 }
 
 /** Recover an interrupted install without restoring or overwriting user settings. */
