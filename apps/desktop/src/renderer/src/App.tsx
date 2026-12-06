@@ -14,6 +14,7 @@ export function App() {
         <dt>프로토콜</dt>
         <dd>v{protocolVersion}</dd>
       </dl>
+      <p role="status">터미널은 작업공간 연결 후 사용할 수 있어요.</p>
     </main>
   );
 }
