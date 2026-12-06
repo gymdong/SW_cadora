@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { App } from './App';
+import { TeamPanel } from './TeamPanel';
 
 it('retains a received invite while logged out and previews it after authentication', async () => {
   let receiveInvite: (code: string) => void = () => {};
@@ -26,4 +27,23 @@ it('retains a received invite while logged out and previews it after authenticat
   expect(container.textContent).toContain('Team · Alice · MEMBER');
   await act(async () => { root.unmount(); });
   container.remove();
+});
+
+it('does not display a stale preview after the invite code changes', async () => {
+  let resolvePreview!: (value: object) => void;
+  const previewInvite = vi.fn().mockReturnValue(new Promise(resolve => { resolvePreview = resolve; }));
+  Object.defineProperty(window, 'cadora', { configurable: true, value: { team: { previewInvite, listRemoteWorkspaces: vi.fn().mockResolvedValue([]) } } });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  await act(async () => { root.render(createElement(TeamPanel, { incomingInviteCode: 'old' })); });
+  const input = [...container.querySelectorAll('input')].find(item => item.parentElement?.textContent?.includes('초대 코드'))!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'new');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => { resolvePreview({ workspaceName: 'Old Team', inviterName: 'Alice', role: 'MEMBER', expiresAt: 'later' }); });
+  expect(input.value).toBe('new');
+  expect(container.textContent).not.toContain('Old Team');
+  await act(async () => { root.unmount(); }); container.remove();
 });

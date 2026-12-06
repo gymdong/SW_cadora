@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Member, Role, Workspace, WorkspaceType } from '@cadora/protocol';
 import { TeamConfig } from './TeamConfig';
 
@@ -15,14 +15,16 @@ export function TeamPanel({ incomingInviteCode = '' }: { incomingInviteCode?: st
   const [code, setCode] = useState('');
   const [preview, setPreview] = useState('');
   const [message, setMessage] = useState('');
+  const previewRequest = useRef(0);
   const current = teams.find((team) => team.id === selected);
   useEffect(() => {
     if (!incomingInviteCode) return;
+    const request = ++previewRequest.current;
     let active = true;
     void window.cadora.team.previewInvite(incomingInviteCode).then((item) => {
-      if (active) { setCode(incomingInviteCode); setPreview(`${item.workspaceName} · ${item.inviterName} · ${item.role} · ${item.expiresAt}`); }
+      if (active && request === previewRequest.current) { setCode(incomingInviteCode); setPreview(`${item.workspaceName} · ${item.inviterName} · ${item.role} · ${item.expiresAt}`); }
     }).catch((error: unknown) => {
-      if (active) { setCode(incomingInviteCode); setPreview(''); setMessage(String(error).includes('초대가 만료') ? '초대가 만료되었거나 회수되었습니다.' : '초대를 확인하지 못했습니다.'); }
+      if (active && request === previewRequest.current) { setCode(incomingInviteCode); setPreview(''); setMessage(String(error).includes('초대가 만료') ? '초대가 만료되었거나 회수되었습니다.' : '초대를 확인하지 못했습니다.'); }
     });
     return () => { active = false; };
   }, [incomingInviteCode]);
@@ -64,7 +66,15 @@ export function TeamPanel({ incomingInviteCode = '' }: { incomingInviteCode?: st
     {current && <TeamConfig key={current.id} id={current.id} role={current.myRole} version={current.configVersion} />}
     {current && current.myRole !== 'VIEWER' && <section><h3>팀원 온보딩 및 적용 상태</h3><ul>{members.map((member) => <li key={member.userId}>{member.displayName} · 적용 버전 {member.appliedVersion}{member.onboarding ? <ul>{member.onboarding.steps.map((step) => <li key={step.id}>{step.id}: {step.status}{step.detail ? ` (${step.detail})` : ''}</li>)}{member.onboarding.services.map((service) => <li key={service.id}>서비스 {service.id}: {service.done ? '완료' : '대기'}</li>)}</ul> : ' · 진행 상태 없음'}</li>)}</ul><p>진행 상태는 서버에 보고된 값입니다.</p></section>}
     {current?.myRole === 'LEADER' && <><h3>초대</h3><label>역할 <select value={role} onChange={(e) => setRole(e.target.value as 'MEMBER' | 'VIEWER')}><option value="MEMBER">MEMBER</option><option value="VIEWER">VIEWER</option></select></label>{' '}<button onClick={() => void act(async () => { const invite = await window.cadora.team.invite(current.id, role); setInviteUrl(invite.url); setInvites(await window.cadora.team.listInvites(current.id)); })}>24시간 초대 만들기</button>{inviteUrl && <p>초대 링크: <code>{inviteUrl}</code></p>}<ul>{invites.map((invite) => <li key={invite.id}>{invite.role} · {invite.expiresAt} <button onClick={() => void act(async () => { await window.cadora.team.revokeInvite(invite.id); setInvites(await window.cadora.team.listInvites(current.id)); })}>회수</button></li>)}</ul></>}
-    <h3>초대 미리보기</h3><label>초대 코드 <input value={code} onChange={(e) => setCode(e.target.value)} /></label>{' '}<button onClick={() => void act(async () => { const item = await window.cadora.team.previewInvite(code); setPreview(`${item.workspaceName} · ${item.inviterName} · ${item.role} · ${item.expiresAt}`); })}>확인</button>{preview && <p>{preview}</p>}
+    <h3>초대 미리보기</h3><label>초대 코드 <input value={code} onChange={(e) => { previewRequest.current++; setCode(e.target.value); setPreview(''); setMessage(''); }} /></label>{' '}<button onClick={() => {
+      const request = ++previewRequest.current;
+      setPreview(''); setMessage('');
+      void window.cadora.team.previewInvite(code).then((item) => {
+        if (request === previewRequest.current) setPreview(`${item.workspaceName} · ${item.inviterName} · ${item.role} · ${item.expiresAt}`);
+      }).catch((error: unknown) => {
+        if (request === previewRequest.current) setMessage(String(error).includes('초대가 만료') ? '초대가 만료되었거나 회수되었습니다.' : '초대를 확인하지 못했습니다.');
+      });
+    }}>확인</button>{preview && <p>{preview}</p>}
     {message && <p role="alert">{message}</p>}
   </section>;
 }
