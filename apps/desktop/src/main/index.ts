@@ -5,6 +5,7 @@ import { registerBrowserIpc } from './browser/ipc';
 import { WorkspaceStore } from './workspace/store';
 import { registerWorkspaceIpc } from './workspace/ipc';
 import { isAllowedAppNavigation, isExternalHttpUrl } from './security';
+import { claimSingleInstance } from './single-instance';
 
 // 모든 renderer(앱 화면, 이후 워크스페이스 브라우저 뷰 포함)를 샌드박스로 띄운다. app ready 전에 불러야 한다.
 app.enableSandbox();
@@ -51,8 +52,9 @@ function createMainWindow(): BrowserWindow {
   return win;
 }
 
-void app.whenReady().then(() => {
-  let mainWindow: BrowserWindow | undefined = createMainWindow();
+let mainWindow: BrowserWindow | undefined;
+if (claimSingleInstance(app, () => mainWindow)) void app.whenReady().then(() => {
+  mainWindow = createMainWindow();
   const store = new WorkspaceStore(join(app.getPath('userData'), 'workspaces.json'));
   const browser = new BrowserManager(() => mainWindow, () => store.list(), (id, tabs) => store.update(id, { settings: { privateTabs: tabs } }));
   registerWorkspaceIpc(store, () => mainWindow, async () => browser.syncWorkspaces(await store.list()));
