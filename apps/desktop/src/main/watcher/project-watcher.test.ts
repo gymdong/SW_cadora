@@ -52,3 +52,17 @@ it('파일 감시 변경을 정제하고 종료 후 전달하지 않는다', asy
   expect(events).toEqual([{ relativePath: 'package.json', category: 'dependency', changeType: 'added', branch: 'main', source: 'watcher' }]);
   await watcher.close();
 });
+
+it('scopes Git polling to a workspace nested inside a repository', async () => {
+  const root = await repository();
+  const workspace = join(root, 'nested workspace');
+  await mkdir(workspace);
+  const events: ObservedFileChange[] = [];
+  const watcher = new ProjectWatcher(workspace, (event) => events.push(event));
+  await watcher.pollGit();
+  await writeFile(join(workspace, 'package.json'), '{}');
+  await writeFile(join(root, 'outside.ts'), 'private');
+  await watcher.pollGit();
+  expect(events).toEqual([{ relativePath: 'package.json', category: 'dependency', changeType: 'added', branch: 'main', source: 'git' }]);
+  await watcher.close();
+});

@@ -75,14 +75,19 @@ export class ProjectWatcher {
     try {
       const branch = await this.branch();
       if (!branch) return;
-      const { stdout } = await git('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'], { cwd: this.root, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+      // Porcelain paths are repository-relative even when cwd is a nested workspace.
+      const prefixResult = await git('git', ['rev-parse', '--show-prefix'], { cwd: this.root, windowsHide: true });
+      const prefix = prefixResult.stdout.replace(/\r?\n$/, '');
+      const { stdout } = await git('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', '.'], { cwd: this.root, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
       const next = new Map<string, ChangeType>();
       const events: ObservedFileChange[] = [];
       for (const entry of stdout.split('\0')) {
         if (entry.length < 4 || entry[2] !== ' ') continue;
         const status = entry.slice(0, 2);
         const changeType: ChangeType = status.includes('D') ? 'deleted' : status.includes('A') || status === '??' ? 'added' : 'modified';
-        const name = entry.slice(3);
+        const repositoryPath = entry.slice(3);
+        if (!repositoryPath.startsWith(prefix)) continue;
+        const name = repositoryPath.slice(prefix.length);
         if (isAbsolute(name)) continue;
         const event = await this.event(join(this.root, name), changeType, 'git', branch);
         if (!event) continue;
