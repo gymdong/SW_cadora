@@ -37,6 +37,21 @@ class RefreshSessionsIntegrationTest {
     @AfterEach void deleteUser() { jdbc.update("DELETE FROM refresh_sessions WHERE user_id=?", userId); jdbc.update("DELETE FROM users WHERE id=?", userId); }
 
     @Test
+    void familyStaysActiveAcrossRotationUntilLogout() {
+        RefreshSessions service = service(NOW);
+        RefreshSessions.Issued issued = service.create(userId);
+        assertThat(RefreshSessions.familyActive(jdbc, issued.familyId(), NOW)).isTrue();
+        RefreshSessions.Issued rotated = service.rotate(issued.token()).issued();
+        assertThat(rotated.familyId()).isEqualTo(issued.familyId());
+        assertThat(RefreshSessions.familyActive(jdbc, issued.familyId(), NOW)).isTrue();
+        assertThat(service.logout(rotated.token(), userId)).isEqualTo(RefreshSessions.Logout.SUCCESS);
+        assertThat(RefreshSessions.familyActive(jdbc, issued.familyId(), NOW)).isFalse();
+        RefreshSessions.Issued other = service.create(userId);
+        service.revokeFamily(other.familyId());
+        assertThat(RefreshSessions.familyActive(jdbc, other.familyId(), NOW)).isFalse();
+    }
+
+    @Test
     void rotationHashesTokensAndReuseRevokesTheWholeFamily() {
         RefreshSessions service = service(NOW);
         RefreshSessions.Issued initial = service.create(userId);

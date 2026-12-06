@@ -21,7 +21,8 @@ services:
       MYSQL_PASSWORD: ${DB_PASSWORD:?.env에 DB_PASSWORD가 없어요. ./deploy.sh --init 으로 만드세요}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?.env에 MYSQL_ROOT_PASSWORD가 없어요}
       TZ: UTC
-    command: ["--default-time-zone=+00:00"]
+    # binlog는 복제를 쓰지 않아 하루만 보관한다(기본 30일은 쓰기마다 디스크를 두 번 쓴다).
+    command: ["--default-time-zone=+00:00", "--binlog-expire-logs-seconds=86400"]
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
@@ -48,6 +49,11 @@ services:
       CADORA_AUTH_SIGNING_KEY: ${CADORA_AUTH_SIGNING_KEY:?.env에 CADORA_AUTH_SIGNING_KEY가 없어요}
       # GitHub OAuth App Client ID(비밀값 아님). 비어 있으면 로그인 시작이 503 provider_unavailable이다.
       CADORA_AUTH_GITHUB_CLIENT_ID: ${CADORA_AUTH_GITHUB_CLIENT_ID:-}
+      # 로그인을 허용할 GitHub 숫자 ID(쉼표 구분). 비어 있으면 누구나 로그인한다. 로그인을 켤 때 함께 채운다.
+      # 기기 코드 발급은 요청자별 10분에 20번, 전체 10분에 120번까지다(넘으면 429 rate_limited).
+      CADORA_AUTH_ALLOWED_GITHUB_IDS: ${CADORA_AUTH_ALLOWED_GITHUB_IDS:-}
+    # 메모리 상한. JVM은 이 안에서 힙을 잡고, 메모리가 바닥나면 종료돼 restart 정책으로 다시 뜬다(Dockerfile).
+    mem_limit: 1g
     depends_on:
       mysql:
         condition: service_healthy

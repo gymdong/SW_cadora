@@ -25,6 +25,14 @@ class TokenServiceTest {
     }
 
     @Test
+    void sessionIdTravelsInsideTheAccessToken() {
+        TokenService service = serviceAt(NOW);
+        assertThat(service.verify(service.issueAccessToken("user-1", "family-1"))).isEqualTo(new TokenService.Principal("user-1", "family-1"));
+        assertThat(service.verify(service.issueAccessToken("user-1")).sessionId()).isNull();
+        assertThat(service.authenticate(service.issueAccessToken("user-1", "family-1"))).isEqualTo("user-1");
+    }
+
+    @Test
     void refreshTokensAreRandomAndStoredOnlyAsHashes() {
         TokenService service = serviceAt(NOW);
         String one = service.newRefreshToken(), two = service.newRefreshToken();

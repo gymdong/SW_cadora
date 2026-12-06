@@ -21,4 +21,13 @@ class PrivacyCheckTest {
             assertThat(actual).as(testCase.get("name").asString()).isEqualTo(expected);
         }
     }
+
+    @Test
+    void longAdversarialInputsFinishInLinearTime() {
+        for (String input : List.of("a".repeat(1_000_000), "://a:".repeat(200_000), "a@".repeat(500_000), "x".repeat(900_000) + "@a")) {
+            long start = System.nanoTime();
+            PrivacyCheck.check(java.util.Map.of("detail", input));
+            assertThat((System.nanoTime() - start) / 1_000_000).as(input.substring(0, 6)).isLessThan(2_000);
+        }
+    }
 }

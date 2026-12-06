@@ -15,7 +15,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** 갱신 토큰 원문은 반환 시에만 사용하고 DB에는 SHA-256 해시만 보관한다. */
 public final class RefreshSessions {
     public enum Status { SUCCESS, INVALID, EXPIRED, REUSED }
-    public record Issued(String userId, String token, Instant expiresAt) {}
+    public record Issued(String userId, String token, Instant expiresAt, String familyId) {}
     public record Rotation(Status status, Issued issued) {}
     public enum Logout { SUCCESS, INVALID, FORBIDDEN }
     private record Stored(String userId, String familyId, Instant expiresAt, boolean revoked) {}
@@ -81,11 +81,20 @@ public final class RefreshSessions {
         });
     }
 
+    /** 계열에 폐기되지 않고 만료되지 않은 토큰이 하나라도 있으면 그 로그인 세션은 살아 있다. */
+    public static boolean familyActive(JdbcTemplate jdbc, String familyId, Instant now) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM refresh_sessions WHERE family_id=? AND revoked_at IS NULL AND expires_at>?)", Boolean.class, familyId, utc(now)));
+    }
+
+    public void revokeFamily(String familyId) {
+        jdbc.update("UPDATE refresh_sessions SET revoked_at=COALESCE(revoked_at, ?) WHERE family_id=?", utc(clock.instant()), familyId);
+    }
+
     private Issued insert(String userId, String familyId, Instant expiresAt, Instant now) {
         String token = tokens.newRefreshToken();
         jdbc.update("INSERT INTO refresh_sessions(id,user_id,token_hash,family_id,expires_at,created_at) VALUES(?,?,?,?,?,?)",
             CUID.randomCUID1().toString(), userId, TokenService.hashRefreshToken(token), familyId, utc(expiresAt), utc(now));
-        return new Issued(userId, token, expiresAt);
+        return new Issued(userId, token, expiresAt, familyId);
     }
 
     private static Stored stored(ResultSet row, int rowNum) throws SQLException {

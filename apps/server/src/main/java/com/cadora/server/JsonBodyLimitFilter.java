@@ -28,13 +28,15 @@ public class JsonBodyLimitFilter extends OncePerRequestFilter {
             response.setStatus(404);response.setContentType("application/json");response.setCharacterEncoding("UTF-8");
             response.getWriter().write("{\"error\":{\"code\":\"not_found\",\"message\":\"not_found\"}}");return;
         }
-        String contentType=request.getContentType();
-        if(!request.getRequestURI().startsWith("/v1/") || contentType==null || !contentType.toLowerCase(java.util.Locale.ROOT).startsWith("application/json")) {chain.doFilter(request,response);return;}
+        // 본문이 있는 모든 요청에 상한을 건다. 경로·Content-Type(application/*+json 등)과 상관없이 적용한다.
+        // 본문이 없는 요청(예: WebSocket 업그레이드 GET)은 그대로 통과시킨다.
+        long declared=request.getContentLengthLong();
+        String transfer=request.getHeader("Transfer-Encoding");
+        boolean chunked=transfer!=null && transfer.toLowerCase(java.util.Locale.ROOT).contains("chunked");
+        if(declared<=0 && !chunked) {chain.doFilter(request,response);return;}
+        if(declared>MAX) {tooLarge(response);return;}
         byte[] body=request.getInputStream().readNBytes(MAX+1);
-        if(body.length>MAX) {
-            response.setStatus(413);response.setContentType("application/json");response.setCharacterEncoding("UTF-8");
-            response.getWriter().write("{\"error\":{\"code\":\"payload_too_large\",\"message\":\"payload_too_large\"}}");return;
-        }
+        if(body.length>MAX) {tooLarge(response);return;}
         chain.doFilter(new HttpServletRequestWrapper(request) {
             @Override public ServletInputStream getInputStream() {
                 ByteArrayInputStream stream=new ByteArrayInputStream(body);
@@ -47,5 +49,9 @@ public class JsonBodyLimitFilter extends OncePerRequestFilter {
             }
             @Override public BufferedReader getReader(){return new BufferedReader(new InputStreamReader(getInputStream(),StandardCharsets.UTF_8));}
         },response);
+    }
+    private static void tooLarge(HttpServletResponse response) throws IOException {
+        response.setStatus(413);response.setContentType("application/json");response.setCharacterEncoding("UTF-8");
+        response.getWriter().write("{\"error\":{\"code\":\"payload_too_large\",\"message\":\"payload_too_large\"}}");
     }
 }

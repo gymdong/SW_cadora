@@ -325,7 +325,8 @@ erDiagram
 - `LocalWorkspaceSettings`는 실제로 `LocalWorkspace.settings`에 포함할 수 있다. 이 경우 그림의 부모 식별용 `localWorkspaceId`는 생략한다.
 - 송신 큐는 계정과 팀에 연결한다. 로그아웃 후 다른 계정으로 재전송하지 않는다. 큐 최초 저장 시각 `queuedAt`부터 30일 이내에 같은 UUID로 자동 재전송하며 `ack`를 받은 뒤 삭제한다. 만료되거나 시각을 신뢰할 수 없으면 항목을 삭제하지 않고 보류 상태·이유를 저장하고 사용자에게 알린다(API §7.5). 보류 항목의 수동 재전송은 지원하지 않으며 사용자가 확인 후 명시적으로 삭제할 수 있다. 수신 커서는 송신 ACK와 별도로, 순서대로 영속화한 수신 이벤트를 기준으로 갱신한다.
 - 설정의 다운로드와 실제 적용을 구분한다. 승인 및 적용이 완료되면 `appliedConfigVersion`을 갱신한다. 즉시 적용 항목과 승인 대기 항목이 섞여 있으면 `pendingConfig`도 보관한다.
-- `env` 값은 safeStorage로 보호해 저장한다. Cookie와 로그인 세션은 Electron partition에, 터미널 내용·실행 핸들·Hook 토큰은 런타임에 속한다.
+- `env` 값은 safeStorage로 보호해 저장한다. Cookie와 로그인 세션은 Electron partition에, 터미널 내용·Hook 토큰은 런타임에 속한다. 실행 핸들은 Herdr로 실행한 에이전트만 아래 실행 목록에 저장한다.
+- Herdr로 실행한 에이전트는 앱을 닫아도 계속 실행되므로(FR-04), 다시 켰을 때 이어서 보여 주려고 실행 목록을 `workspaces.json`과 별도의 로컬 파일에 저장한다. 항목은 실행 ID, 로컬 워크스페이스 ID, 도구, 작업 제목, 브랜치, 에이전트 상태, 시작·마지막 활동 시각, Herdr 세션·pane·tab ID다. 환경변수 값·Hook 토큰·절대경로는 넣지 않는다. 앱을 켤 때 Herdr에 물어 끝난 실행은 종료로 기록하고 목록에서 뺀다.
 - 멤버 API의 `online`과 WS의 `active / background / sleep / elsewhere / offline`은 연결과 heartbeat에서 계산하는 일시적인 상태다. 멤버 테이블에 영구 저장하지 않는다.
 
 ## 5. 키와 인덱스
