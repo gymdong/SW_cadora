@@ -81,7 +81,7 @@ Cadora는 에디터나 AI 모델을 직접 만들지 않습니다. VS Code, Clau
 [데스크톱 클라이언트: Electron, Windows 11 우선]
   ├─ 워크스페이스 관리자 ──── 로컬 저장 (개인 워크스페이스 · 팀 워크스페이스의 개인 층)
   ├─ 브라우저 관리자 ──────── WebContentsView + session.fromPartition(), 다운로드 라우팅
-  ├─ 에이전트 런타임 어댑터 ── Herdr 어댑터 (1순위) | node-pty 어댑터 (대체)
+  ├─ 에이전트 런타임 어댑터 ── Herdr 어댑터 (기본) | node-pty 어댑터 (대체)
   ├─ 프로젝트 감시 ────────── chokidar + simple-git → 공통 규칙 모듈로 분류
   ├─ Hook 수신기 ─────────── 127.0.0.1, Claude Code Hooks → 최소 메타데이터
   ├─ 동기화 클라이언트 ────── WebSocket, 오프라인 큐
@@ -109,7 +109,7 @@ Cadora는 에디터나 AI 모델을 직접 만들지 않습니다. VS Code, Clau
 | OS | Windows 11 (주 개발·테스트), macOS (보조) |
 | Node.js | 22 LTS (`.nvmrc`) |
 | 패키지 매니저 | npm |
-| 선택 | [Herdr](https://herdr.dev) — 에이전트 런타임 (0주차 스파이크로 채택 확정) |
+| 에이전트 런타임 | [Herdr](https://herdr.dev) 0.9.5 — 앱에 함께 넣어 배포한다(빌드할 때 버전·SHA-256을 확인해 받는다). 사용자가 따로 설치하지 않는다 |
 | 서버 개발·배포 | Docker Engine 및 Compose (Windows에서는 Docker Desktop 등 호환 환경) |
 | 데스크톱 사용자 | WSL2와 Docker Desktop 설치 필수 아님 |
 
@@ -271,7 +271,7 @@ protect main '["ci-passed","pr-title","source-branch"]'
 |---|---|---|
 | 팀 동기화 서버 | 결정 | Java 26·Spring Boot 4.2.x, MySQL, Docker 기반 자체 서버. 팀 VM 한 대에 Docker Compose로 배포(`deploy/vm`) |
 | 인증 | 결정 (리뷰 전) | GitHub OAuth Device Flow |
-| 에이전트 런타임 | 스파이크 후 확정 | Herdr 1순위, node-pty 대체 |
+| 에이전트 런타임 | 결정 | Herdr(0.9.5 고정, 앱에 포함). Herdr를 쓸 수 없으면 node-pty로 실행 |
 | 공식 지원 에이전트 | 결정 | P0는 Claude Code(Hooks + 상태), Codex는 실행·상태·파일 감시까지 |
 | 팀 변경 적용 | 결정 (리뷰 전) | 탭·자료·링크는 즉시, 설치·스크립트·재시작은 사용자 승인 후 |
 | 비밀값 저장 | 미결정 | MVP는 테스트 값 + 이름 참조만 동기화, 로컬은 OS 보호 저장소 |

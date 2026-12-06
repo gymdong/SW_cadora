@@ -51,7 +51,7 @@
 │  └─ rules       Java 규칙으로 경고 생성 · 수신자 지정                        FR-15 │
 │  DB: MySQL (Docker 개발·배포)                                                    │
 └─────────────────────────────────────────────────────────────────────────────────────────────┘
-외부 도구: VS Code/Cursor · Claude Code/Codex CLI · Herdr(선택) · Git · Docker · Discord
+외부 도구: VS Code/Cursor · Claude Code/Codex CLI · Herdr(앱에 포함) · Git · Docker · Discord
 ```
 
 ### 2.1 역할 분담 원칙
@@ -66,7 +66,7 @@
 |---|---|---|---|
 | 팀 동기화 서버 | **Java 26·Spring Boot 4.2.x 서버 + MySQL, Docker** | 요청된 서버 기술 방향. 개발·배포에서 같은 DB 계열과 컨테이너 구성을 사용한다. | 결정 |
 | 인증 | **GitHub OAuth Device Flow** | 데스크톱 앱에 리다이렉트 서버가 필요 없고, 대상 사용자가 모두 GitHub 계정이 있다. 시연용 `dev-login`을 함께 둔다. | 1주차 |
-| 에이전트 런타임 | **`AgentRuntime` 인터페이스 + 어댑터 2개** — Herdr 어댑터(1순위), node-pty 어댑터(대체) | Herdr는 세션 유지·에이전트 상태 감지·소켓 API를 이미 제공한다. Windows 지원 성숙도가 문서마다 다르게 적혀 있어 스파이크로 확인한다. | 1주차 스파이크 |
+| 에이전트 런타임 | **`AgentRuntime` 인터페이스 + 어댑터 2개** — Herdr 어댑터(기본), node-pty 어댑터(대체) | Herdr는 세션 유지·에이전트 상태 감지·소켓 API를 이미 제공한다. Windows 11에서 named pipe 연결과 상태 이벤트 수신을 스파이크 S2(#17)로 확인했다. | 결정 (2026-11-26) |
 | 로컬 저장소 | JSON 파일(`electron-store` 또는 직접 구현) | Windows에서 네이티브 모듈 빌드(better-sqlite3)를 피한다. 데이터 양이 작다. | 1주차 |
 | 비밀값 | MVP는 **테스트용 비밀값 + 이름 참조만 동기화**, 로컬은 `safeStorage` | PRD §5.2 FR-10 경고대로 실제 서비스 전 보안 설계를 따로 한다. | P1 |
 | 공식 지원 에이전트 | P0는 Claude Code(hooks + 상태), Codex는 프로세스·파일 감시만 | PRD FR-11과 같다. | 확정 |
@@ -85,7 +85,8 @@ SW_cadora/
 │  ├─ desktop/                  # Electron + electron-vite + React + TypeScript
 │  │  ├─ electron-builder.yml   # directories.output: release (README 규약)
 │  │  ├─ resources/
-│  │  │  └─ hook-relay.cjs      # Claude Code hook 명령이 실행하는 작은 스크립트 (API.md §4)
+│  │  │  ├─ hook-relay.cjs      # Claude Code hook 명령이 실행하는 작은 스크립트 (API.md §4)
+│  │  │  └─ herdr/              # Herdr 실행 파일·라이선스. 빌드할 때 버전·SHA-256을 확인해 받는다(저장소에 넣지 않음)
 │  │  └─ src/
 │  │     ├─ main/
 │  │     │  ├─ index.ts
@@ -127,7 +128,7 @@ SW_cadora/
 | 영역 | 패키지 | 메모 |
 |---|---|---|
 | 데스크톱 | `electron`, `electron-vite`, `electron-builder`, `react`, `xterm`(@xterm/xterm) | 브라우저 뷰는 `WebContentsView`를 쓴다(`BrowserView`는 Electron 30부터 deprecated). |
-| 런타임 | `node-pty`(대체 어댑터), Herdr CLI(외부 설치) | node-pty는 네이티브 모듈이라 electron-builder 재빌드가 필요하다. |
+| 런타임 | Herdr 0.9.5(앱에 포함), `node-pty`(터미널 탭·대체 어댑터) | Herdr는 빌드할 때 버전·SHA-256을 확인해 받아 `extraResources`로 넣는다. node-pty는 네이티브 모듈이라 electron-builder 재빌드가 필요하다. |
 | 감시 | `chokidar`, `simple-git` | `.git`, `node_modules`, 빌드 결과물 제외(core의 IGNORED와 같은 목록). |
 | 서버 | Java 26, Spring Boot 4.2.0, Gradle, Spring Data JPA, Flyway, Spring WebSocket, MySQL, Docker | 팀 VM 한 대, Docker Compose(`deploy/vm`) |
 | 공통 | `zod`, `typescript`, `vitest`, `eslint` | |
@@ -136,16 +137,32 @@ SW_cadora/
 
 에이전트 실행과 터미널은 `AgentRuntime` 인터페이스 뒤에 둔다(API.md §5). 나머지 코드는 어느 구현이 쓰이는지 모른다.
 
-| | HerdrRuntime (1순위) | PtyRuntime (대체) |
+| | HerdrRuntime (기본) | PtyRuntime (대체) |
 |---|---|---|
 | 실행 단위 | 워크스페이스 1개 = Herdr 세션 1개 (`cadora-<workspaceId>`) | 워크스페이스별 node-pty 프로세스 |
-| 세션 유지 | Herdr 서버가 유지 (앱을 닫아도 에이전트 계속 실행) | 앱 프로세스와 수명이 같다 |
+| 세션 유지 | Herdr 서버가 유지 (앱을 닫아도 에이전트 계속 실행, 다시 켜면 이어서 보여 줌) | 앱 프로세스와 수명이 같다 |
 | 에이전트 상태 | Herdr의 `pane.agent_status_changed` 이벤트 | Claude Code hooks + 프로세스 생존 여부 |
-| 터미널 화면 | xterm.js 안에서 `herdr terminal attach <id>` 실행, 또는 사용자 터미널에 맡김 | xterm.js ↔ node-pty 직접 |
+| 터미널 화면 | 터미널 탭(xterm.js + node-pty)에서 Herdr TUI 클라이언트 `herdr --session cadora-<workspaceId>` 실행. 탭을 닫아도 에이전트는 계속 실행 | xterm.js ↔ node-pty 직접 |
 | 경고 전달 (FR-16) | `agent.prompt` | 에이전트 입력으로 텍스트 전송 |
-| 위험 | Windows 지원 성숙도, 버전별 API 변경 | 상태 감지를 직접 만들어야 한다 |
+| 위험 | 버전별 API 변경, Electron에 붙일 때의 Windows 주의점(§5.1) | 상태 감지를 직접 만들어야 한다 |
 
 Herdr를 쓰더라도 **파일·Git 감시와 Claude Code hooks는 Cadora가 직접 한다.** Herdr는 에이전트가 "작업 중인지"만 알려주고, 어떤 파일을 바꿨는지와 팀 공유는 Cadora의 몫이다.
+
+### 5.1 Herdr 연동 세부
+
+데모 0.5.0(`demo/local-prototype`)의 Windows 11 배포 빌드에서 확인한 방식이다. 소켓 요청 대응은 [`API.md`](API.md) §5.2를 따른다.
+
+- **실행 파일**: 0.9.5로 고정하고 빌드할 때 SHA-256을 확인해 받아 `resources/herdr`에 넣는다. Windows에서는 앱 데이터 폴더로 복사해 실행한다. 계속 도는 서버가 설치 폴더의 파일을 잡고 있으면 앱 업데이트·제거가 막히기 때문이다.
+- **설정**: Cadora 전용 설정 파일(`HERDR_CONFIG_PATH`)을 쓴다. 새 버전 확인과 감지 규칙 내려받기를 꺼서 Herdr가 인터넷에 연결하지 않게 한다. 한글 입력기의 조합 창이 입력 자리에 뜨도록 `[ui] host_cursor = "native"`와 `[experimental] reveal_hidden_cursor_for_cjk_ime`를 켠다.
+- **서버**: `herdr --session cadora-<workspaceId> server`를 앱과 떨어진 프로세스로 띄운다. Windows에서 Node `spawn`으로 바로 띄우면 Cadora의 상속 가능한 핸들(소켓·출력 파이프)이 오래 도는 서버로 넘어갔다. 그래서 node-pty로 실행하는 짧은 launcher를 거쳐 띄운다.
+- **에이전트**: 셸을 거치지 않고 `layout.apply`의 `command`로 바로 띄운다. 환경변수(비밀값·hook 토큰)는 소켓 요청의 `env`로만 넘겨 명령줄과 Herdr 세션 파일에 남지 않는다. 작업 제목은 명령줄로 넘기지 않는다.
+- **상태**: Herdr로 실행할 때도 hook을 넣는다. 상태는 Herdr에서만 받고(두 곳에서 받으면 상태가 오락가락한다), hook은 파일 단위 변경 기록에 쓴다.
+- **정리**: 세션에 Cadora 에이전트가 남지 않으면 `herdr session stop` → `session delete`로 지운다. 화면이 붙어 있는 동안 마지막 작업공간이 닫히면 Herdr가 서버 폴더에서 빈 셸 작업공간을 새로 만든다. 그래서 이 창은 빈 세션으로 보고, 서버를 끄기 전에 화면부터 닫는다.
+- **다시 켜기**: 실행 목록(ERD §4)을 로컬에 저장하고, 앱을 켤 때 Herdr에 물어 살아 있는 실행은 상태를 다시 구독한다. 끝난 실행은 종료로 기록한다.
+- **Windows 화면 (node-pty 1.2.0-beta.19에서 확인)**
+  - Herdr 화면은 OS 기본 ConPTY로 띄운다. node-pty에 들어 있는 conpty.dll로 띄우면, 화면 클라이언트가 스스로 끝날 때(`ctrl+b q`, 서버 종료) Electron main 프로세스가 멈췄다. 원인은 찾지 못했고, OS 기본 ConPTY를 써서 피했다.
+  - 이 버전은 자식 프로세스가 끝난 뒤에는 pseudoconsole을 닫지 않아 conhost.exe가 남는다. 그래서 탭을 닫을 때는 클라이언트가 살아 있는 동안 pty를 닫는다. 사용자가 `ctrl+b q`로 나가거나 서버가 밖에서 꺼지면 conhost.exe 하나(약 8MB)가 앱을 끌 때까지 남는다.
+- **알려진 한계**: 앱을 다시 켜기 전부터 돌던 에이전트의 hook은 더 받지 못한다. 수신 포트와 토큰이 앱 실행마다 바뀌기 때문이다. 상태는 Herdr에서 계속 받는다.
 
 ## 6. 데이터 모델 (서버 논리 설계)
 
@@ -169,6 +186,8 @@ Herdr를 쓰더라도 **파일·Git 감시와 Claude Code hooks는 Cadora가 직
 | S4 | **chokidar 성능**: node_modules가 큰 저장소에서 감시 제외 적용 | CPU·메모리가 눈에 띄게 오르지 않고 변경이 1초 안에 잡힌다 | 감시 범위를 `src/`·설정 파일로 축소 |
 | S5 | **node-pty + ConPTY** (S2와 무관하게 필요할 수 있음) | PowerShell 실행, 프로세스 트리 종료(`taskkill /T`) | — |
 
+결과: S2(#17)는 성공 기준을 충족해 Herdr를 채택했다(2026-11-26). S3·S4·S5의 결과는 각각 #18·#19·#20 댓글에 있다.
+
 ### 7.2 1~3주차 — 첫 PR 묶음
 
 README의 브랜치 규칙(`feat/*` → `dev`, Conventional Commits PR 제목)과 이슈 템플릿의 FR 번호를 따른다.
@@ -180,7 +199,7 @@ README의 브랜치 규칙(`feat/*` → `dev`, Conventional Commits PR 제목)�
 | 3 | `feat(protocol): 이벤트 · WS · REST · IPC 스키마` | zod 스키마 + 예시 JSON | core 테스트가 protocol 타입으로 컴파일됨 |
 | 4 | `feat(desktop): Electron 셸과 워크스페이스 목록 (FR-01)` | electron-vite, 사이드바, 생성 모달, 로컬 저장 | 앱 재시작 후 워크스페이스 2개 유지 |
 | 5 | `feat(browser): 워크스페이스별 세션 분리와 다운로드 분기 (FR-02, FR-05)` | WebContentsView + partition, will-download | PRD FR-02·05 수용 기준 |
-| 6 | `feat(runtime): AgentRuntime과 S2 결과 어댑터 (FR-03, FR-11)` | 스크립트·에이전트 실행, 상태 | 작업 제목·브랜치로 Claude Code 실행 후 상태 표시 |
+| 6 | `feat(runtime): AgentRuntime과 Herdr·node-pty 어댑터 (FR-03, FR-11)` | 스크립트·에이전트 실행, 상태 | 작업 제목·브랜치로 Claude Code 실행 후 상태 표시 |
 | 7 | `feat(server): 인증 · 팀 워크스페이스 · 초대 (FR-07)` | Spring Boot, MySQL, Device Flow, 초대 | 노트북 B에서 초대 수락 후 사이드바에 표시 |
 
 4~5주차부터는 PRD §8.3 일정을 따른다(감시 → 동기화 → hooks → 경고 → 통합 테스트).
