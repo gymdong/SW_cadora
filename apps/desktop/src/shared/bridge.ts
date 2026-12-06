@@ -12,6 +12,7 @@ export interface CadoraBridge extends Omit<Partial<CadoraAPI>, 'team' | 'on'> {
   readonly team: Pick<CadoraAPI['team'], 'login' | 'me' | 'logout' | 'listMembers' | 'updateMemberRole' | 'removeMember' | 'listInvites' | 'revokeInvite' | 'invite' | 'previewInvite' | 'getPrivacy' | 'setShareTaskTitle' | 'getConfig' | 'putConfig'> & {
     createRemoteWorkspace(input: { name: string; type: WorkspaceType }): Promise<Workspace>;
     listRemoteWorkspaces(): Promise<(Workspace & { myRole: Role })[]>;
+    chooseInviteFolder(): Promise<string | null>;
   };
   onAuthChanged(callback: (status: import('@cadora/protocol').CadoraEvents['team:authChanged']['status'] | 'storage_error') => void): () => void;
   onInviteReceived(callback: (code: string) => void): () => void;

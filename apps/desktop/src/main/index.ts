@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { TeamClient } from './team/client';
@@ -6,6 +6,7 @@ import { SafeSessionStore } from './team/session-store';
 import { TeamAuth } from './team/auth';
 import { isAllowedAppNavigation, isExternalHttpUrl, isTrustedAppSender } from './security';
 import { InviteLinkQueue } from './team/invite-links';
+import { chooseInviteFolder } from './team/invite-folder';
 
 // 모든 renderer(앱 화면, 이후 워크스페이스 브라우저 뷰 포함)를 샌드박스로 띄운다. app ready 전에 불러야 한다.
 app.enableSandbox();
@@ -99,6 +100,12 @@ if (primaryInstance) void app.whenReady().then(() => {
   ipcMain.handle('team:revokeInvite', (e, id) => { trusted(e); return team.revokeInvite(id); });
   ipcMain.handle('team:invite', (e, ws, role) => { trusted(e); return team.invite(ws, role); });
   ipcMain.handle('team:previewInvite', (e, code) => { trusted(e); return team.previewInvite(code); });
+  ipcMain.handle('team:chooseInviteFolder', (e) => {
+    trusted(e);
+    if (!mainWindow || mainWindow.isDestroyed()) throw new Error('창을 확인할 수 없습니다.');
+    const parent = mainWindow;
+    return chooseInviteFolder(() => dialog.showOpenDialog(parent, { properties: ['openDirectory'] }));
+  });
   ipcMain.handle('team:inviteListenerReady', (e) => {
     trusted(e);
     inviteLinks.ready((code) => {
