@@ -82,7 +82,10 @@ async function atomicWrite(path: string, before: Buffer | null, content: string)
     await file.close();
     const current = await regularFile(path);
     if (before === null ? current !== null : current === null || !before.equals(current)) throw new Error('Settings changed during update');
-    await rename(temp, path);
+    // A hard link fails if another process created the destination after the
+    // comparison. rename() would silently replace that new user file.
+    if (before === null) await link(temp, path);
+    else await rename(temp, path);
   } finally {
     await file.close().catch(() => {});
     await rm(temp, { force: true });
