@@ -64,6 +64,11 @@ export class TeamClient {
     if (typeof value.workspaceName !== 'string' || typeof value.inviterName !== 'string' || typeof value.expiresAt !== 'string') throw new Error('초대를 확인할 수 없습니다.');
     return { workspaceName: value.workspaceName, inviterName: value.inviterName, role: roleSchema.parse(value.role), expiresAt: value.expiresAt };
   }
+  /** Accepting is idempotent for the same member; local paths never leave this process. */
+  async acceptInvite(code: string) {
+    const value = await this.call(`/invites/${segment(code)}/accept`, 'POST', {}) as { workspace?: unknown };
+    return workspaceSchema.parse(value?.workspace);
+  }
   async getPrivacy(ws: string): Promise<{ shareTaskTitle: boolean }> {
     const value = await this.call(`/workspaces/${segment(ws)}/members/me/privacy`) as { shareTaskTitle?: unknown };
     if (typeof value.shareTaskTitle !== 'boolean') throw new Error('설정을 확인할 수 없습니다.');

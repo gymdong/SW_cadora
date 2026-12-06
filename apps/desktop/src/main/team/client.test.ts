@@ -30,6 +30,17 @@ describe('team server IPC client', () => {
     await expect(team.previewInvite('code')).rejects.toThrow('초대가 만료');
     await expect(team.listMembers('team')).rejects.toThrow('권한이 없습니다');
   });
+  it('accepts an invite without sending local data and rejects malformed responses', async () => {
+    const workspace = { id: 'team', name: 'Team', type: 'DEV_TEAM', configVersion: 0, discordUrl: null };
+    const authorized = vi.fn().mockResolvedValueOnce(response({ workspace, config: null })).mockResolvedValueOnce(response({ workspace: {} })).mockResolvedValueOnce(response({}, 410));
+    const team = new TeamClient({ authorized } as unknown as TeamAuth);
+    await expect(team.acceptInvite('code')).resolves.toEqual(workspace);
+    expect(authorized.mock.calls[0]).toEqual(['/invites/code/accept', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }]);
+    await expect(team.acceptInvite('code')).rejects.toThrow();
+    await expect(team.acceptInvite('code')).rejects.toThrow('초대가 만료');
+    await expect(team.acceptInvite('../bad')).rejects.toThrow();
+    expect(authorized).toHaveBeenCalledTimes(3);
+  });
   it('validates shared and viewer snapshots and sends versioned updates', async () => {
     const config = { repo: null, scripts: [], pinnedTabs: [], materials: [], services: [], aiRules: null, secrets: [], watch: { extraIgnore: [] } };
     const viewer = { repo: null, pinnedTabs: [], materials: [], services: [] };

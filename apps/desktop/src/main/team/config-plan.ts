@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { sharedConfigSchema, type SharedConfig } from '@cadora/protocol';
 
 type Section = keyof SharedConfig;
@@ -52,7 +53,7 @@ export class ConfigPlanner {
     if (stored) throw new Error(stored.inFlight !== null ? 'recovery_required' : 'pending_plan_exists');
     const oldConfig = sharedConfigSchema.parse(previous);
     const target = structuredClone(sharedConfigSchema.parse(next));
-    const changes = sections.filter((key) => JSON.stringify(oldConfig[key]) !== JSON.stringify(target[key])).map((path) => ({ id: randomUUID(), path, requiresApproval: path === 'repo' || path === 'scripts' }));
+    const changes = sections.filter((key) => !isDeepStrictEqual(oldConfig[key], target[key])).map((path) => ({ id: randomUUID(), path, requiresApproval: path === 'repo' || path === 'scripts' }));
     const plan = { version, target, changes, completed: new Set<string>(), inFlight: null };
     this.persist(workspaceId, plan);
     this.plans.set(workspaceId, plan);

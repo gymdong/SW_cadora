@@ -11,6 +11,15 @@ const memoryStore = () => {
 };
 
 describe('shared configuration plans', () => {
+  it('ignores object key order but detects reordered scripts', () => {
+    const adapter = { currentTargetVersion: vi.fn(), applySection: vi.fn(), markApplied: vi.fn() };
+    const planner = new ConfigPlanner(adapter, 'account', memoryStore());
+    const first = changed();
+    const reorderedKeys = { ...first, scripts: [{ requiresApproval: true, autoStart: true, command: 'npm run dev', name: 'dev', id: 'dev' }] };
+    expect(planner.stage('one', 2, first, reorderedKeys)).toEqual([]);
+    const secondScript = { id: 'test', name: 'test', command: 'npm test', autoStart: false, requiresApproval: true };
+    expect(planner.stage('two', 2, { ...first, scripts: [...first.scripts, secondScript] }, { ...first, scripts: [secondScript, ...first.scripts] })).toEqual([expect.objectContaining({ path: 'scripts', requiresApproval: true })]);
+  });
   it('applies safe changes without running unapproved changes and retries only unfinished work', async () => {
     const adapter = { currentTargetVersion: vi.fn().mockResolvedValue(2), applySection: vi.fn().mockResolvedValue(undefined), markApplied: vi.fn().mockResolvedValue(undefined) };
     const planner = new ConfigPlanner(adapter, 'account', memoryStore());
