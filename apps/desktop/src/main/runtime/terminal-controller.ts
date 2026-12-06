@@ -40,7 +40,10 @@ export class TerminalController {
       }));
       const exitSubscription = stream.onExit(() => this.forget(termId, entry));
       if (this.entries.get(termId) === entry) entry.subscriptions.push(exitSubscription);
-      else exitSubscription.dispose();
+      else {
+        exitSubscription.dispose();
+        throw new Error('Terminal unavailable');
+      }
     } catch {
       this.forget(termId, entry);
       try { await stream.close(); } catch { /* Preserve the original failure. */ }

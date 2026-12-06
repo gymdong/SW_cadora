@@ -51,3 +51,14 @@ it('does not leak runtime errors and keeps a session usable after close failure'
   await controller.close('owner', termId);
   await expect(controller.open('owner', { wsId: 'ws', runId: 'run' })).rejects.toThrow('Invalid terminal target');
 });
+
+it('rejects an open when the stream exits during subscription', async () => {
+  const item = makeStream();
+  item.stream.onExit = (listener) => { listener(); return { dispose: item.disposeExit }; };
+  const controller = new TerminalController(async () => item.stream, vi.fn());
+
+  await expect(controller.open('owner', { wsId: 'ws' })).rejects.toThrow('Unable to open terminal');
+  expect(item.disposeData).toHaveBeenCalledOnce();
+  expect(item.disposeExit).toHaveBeenCalledOnce();
+  expect(item.stream.close).toHaveBeenCalledOnce();
+});
