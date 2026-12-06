@@ -147,7 +147,8 @@ export class BrowserManager {
     return this.run(async () => {
     const ws = await this.workspace(wsId); const tab = this.tab(wsId, tabId); const win = this.getWindow();
     if (ws.state !== 'active' || !win || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isSafeInteger) || bounds.x < 0 || bounds.y < 0 || bounds.width < 0 || bounds.height < 0) throw new Error('invalid_input');
-    this.hide(); win.contentView.addChildView(tab.view); tab.view.setBounds(bounds); this.visible = tab;
+    if (this.visible !== tab) { this.hide(); win.contentView.addChildView(tab.view); this.visible = tab; }
+    tab.view.setBounds(bounds);
     });
   }
   syncWorkspaces(workspaces: LocalWorkspace[]): void {

@@ -59,6 +59,12 @@ void app.whenReady().then(async () => {
   if (!await manager.applySharedTabs(ids[1], [{ id: 'duplicate', title: 'A', url: sharedUrl }, { id: 'duplicate', title: 'B', url: sharedUrl }]).then(() => false, () => true)) throw new Error('duplicate shared tab accepted');
   workspaces[0].state = 'background'; workspaces[1].state = 'active'; manager.syncWorkspaces(workspaces);
   await manager.showView(ids[1], teamTabs.shared[0].id, { x: 0, y: 0, width: 100, height: 100 });
+  const visibleView = win.contentView.children[0];
+  let removals = 0;
+  const removeChildView = win.contentView.removeChildView.bind(win.contentView);
+  win.contentView.removeChildView = ((view) => { removals++; removeChildView(view); }) as typeof win.contentView.removeChildView;
+  await manager.showView(ids[1], teamTabs.shared[0].id, { x: 10, y: 20, width: 200, height: 150 });
+  if (removals || win.contentView.children[0] !== visibleView || JSON.stringify(visibleView.getBounds()) !== JSON.stringify({ x: 10, y: 20, width: 200, height: 150 })) throw new Error('reposition detached view or failed to update bounds');
   const privateId = teamTabs.private[0].id;
   await manager.applySharedTabs(ids[1], [{ id: 'shared-2', title: 'Replacement', url: sharedUrl }]);
   teamTabs = await manager.listTabs(ids[1]);
