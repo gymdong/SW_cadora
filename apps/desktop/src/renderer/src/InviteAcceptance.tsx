@@ -26,7 +26,7 @@ function InviteAcceptanceForm({ code, chooseFolder, accept, onLinked }: Props) {
     setBusy(true); setMessage('');
     try { const workspace = await accept(code, folder); onLinked(workspace); }
     catch (error) {
-      setMessage(String(error).includes('초대가 만료') ? '초대가 만료되었거나 회수되었습니다.' : '연결하지 못했습니다. 폴더와 로그인 상태를 확인한 뒤 다시 시도하세요.');
+      setMessage((typeof error === 'object' && error !== null && 'code' in error && error.code === 'invite_expired') || String(error).includes('초대가 만료') ? '초대가 만료되었거나 회수되었습니다.' : '연결하지 못했습니다. 폴더와 로그인 상태를 확인한 뒤 다시 시도하세요.');
     } finally { setBusy(false); }
   }
   return <section aria-label="초대 수락">

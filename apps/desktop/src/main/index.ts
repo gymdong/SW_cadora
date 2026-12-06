@@ -7,6 +7,7 @@ import { TeamAuth } from './team/auth';
 import { isAllowedAppNavigation, isExternalHttpUrl, isTrustedAppSender } from './security';
 import { InviteLinkQueue } from './team/invite-links';
 import { chooseInviteFolder } from './team/invite-folder';
+import { registerInviteAcceptance } from './team/invite-handlers';
 
 // 모든 renderer(앱 화면, 이후 워크스페이스 브라우저 뷰 포함)를 샌드박스로 띄운다. app ready 전에 불러야 한다.
 app.enableSandbox();
@@ -83,6 +84,8 @@ if (primaryInstance) void app.whenReady().then(() => {
     const frame = event.senderFrame;
     if (!isTrustedAppSender(event.sender, frame, frame?.url ?? '', mainWindow?.webContents ?? null, mainWindow?.webContents.mainFrame ?? null, pathToFileURL(join(__dirname, '../renderer/index.html')).href, devServerUrl)) throw new Error('허용되지 않은 요청입니다.');
   };
+  // PR #62 supplies the workspace store and refresh callback; fail before server access until then.
+  registerInviteAcceptance((channel, listener) => ipcMain.handle(channel, listener), trusted, null, async () => {});
   ipcMain.handle('team:login', async (event) => {
     trusted(event);
     const result = await auth.login();

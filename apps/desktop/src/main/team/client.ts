@@ -2,6 +2,10 @@ import { memberSchema, roleSchema, sharedConfigSchema, viewerConfigSchema, works
 import type { Role, SharedConfig, WorkspaceType } from '@cadora/protocol';
 import type { TeamAuth } from './auth';
 
+export class TeamRequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
 const segment = (value: unknown): string => {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,200}$/.test(value)) throw new Error('식별자를 확인하세요.');
   return encodeURIComponent(value);
@@ -13,7 +17,7 @@ export class TeamClient {
     const response = await this.auth.authorized(path, { method, ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
     if (!response.ok) {
       const messages: Record<number, string> = { 400: '입력값을 확인하세요.', 401: '로그인이 필요합니다.', 403: '권한이 없습니다.', 404: '항목을 찾을 수 없습니다.', 409: '요청이 현재 상태와 충돌합니다.', 410: '초대가 만료되었거나 회수되었습니다.' };
-      throw new Error(messages[response.status] ?? '팀 서버 요청에 실패했습니다.');
+      throw new TeamRequestError(response.status, messages[response.status] ?? '팀 서버 요청에 실패했습니다.');
     }
     return response.status === 204 ? undefined : response.json();
   }
