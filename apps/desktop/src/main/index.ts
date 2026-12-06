@@ -113,6 +113,13 @@ app.on('web-contents-created', (_event, contents) => {
   contents.on('will-attach-webview', (e) => e.preventDefault());
 });
 
+// 웹 페이지가 TLS 클라이언트 인증서를 요청해도 보내지 않는다. Electron은 막지 않으면 묻지 않고 인증서 저장소의 첫 인증서를 보낸다
+// (학교·회사 PC의 사용자 인증서가 아무 사이트에나 가서 신원이 드러날 수 있다). 인증서가 필요한 서비스는 워크스페이스 Edge로 연다.
+app.on('select-client-certificate', (event, _contents, _url, _list, callback) => {
+  event.preventDefault();
+  callback();
+});
+
 let cleanup: (() => Promise<void>) | null = null;
 let quitting = false;
 
@@ -142,6 +149,8 @@ void app.whenReady().then(async () => {
   // 지난번에 지운 워크스페이스의 세션·프로필 폴더 중 잠겨서 남은 것을 지운다(그 세션은 아직 아무도 열지 않았다).
   void removeLeftoverBrowserData(app.getPath('userData'), profileRoot, (id) => workspaces.has(id));
   const browser = new BrowserManager(win, workspaces, join(app.getPath('userData'), BROWSER_CLEANUP_FILE));
+  // 앱 창을 닫을 때 웹 뷰가 먼저 사라진다. 그때는 탭을 지우지 않고 저장한다(BrowserManager.viewGone).
+  win.once('close', () => browser.appClosing());
   // 앱 화면에 초점이 있을 때: F11은 웹페이지만 보기, Ctrl +/−/0은 보이는 웹페이지 확대.
   // 앱 화면 자체는 확대하지 않는다(확대하면 화면 좌표와 웹 뷰 자리가 어긋난다).
   win.webContents.on('before-input-event', (event, input) => {
