@@ -415,8 +415,8 @@ Claude Code ──(hook 명령 실행, stdin JSON)──▶ hook-relay.cjs ─�
 ```
 
 1. 에이전트를 실행할 때 데스크톱이 워크트리의 `.claude/settings.local.json`에 Cadora hook을 넣는다. 이 파일은 `.git/info/exclude`에 추가해 커밋되지 않게 한다.
-2. 에이전트 프로세스 환경변수로 `CADORA_HOOK_URL`, `CADORA_HOOK_TOKEN`(실행마다 새로 발급), `CADORA_RUN_ID`를 넣는다. hook 프로세스가 이 값을 물려받는지 스파이크 S3에서 확인한다. Windows에서는 `NoDefaultCurrentDirectoryInExePath=1`도 넣어 작업 폴더의 실행 파일이 PATH보다 먼저 실행되지 않게 한다. 워크스페이스 환경변수로 이 값들과 시스템 값(PATH 등)은 바꿀 수 없고, 프록시·인증서 변수는 사용자 환경에서 넘긴다.
-3. `hook-relay.cjs`는 stdin을 그대로 POST하고 **항상 0으로 종료**한다. Cadora가 꺼져 있어도 에이전트를 막지 않는다.
+2. 에이전트 프로세스 환경변수로 `CADORA_HOOK_URL`, `CADORA_HOOK_TOKEN`(실행마다 새로 발급), `CADORA_RUN_ID`를 넣는다. hook 프로세스도 이 값을 물려받는다(스파이크 S3, #18에서 확인). Herdr로 실행할 때는 이 값을 Herdr 창의 환경변수로 넘긴다(§5.2). Windows에서는 `NoDefaultCurrentDirectoryInExePath=1`도 넣어 작업 폴더의 실행 파일이 PATH보다 먼저 실행되지 않게 한다. 워크스페이스 환경변수로 이 값들과 시스템 값(PATH 등)은 바꿀 수 없고, 프록시·인증서 변수는 사용자 환경에서 넘긴다.
+3. `hook-relay.cjs`는 stdin JSON에서 Cadora가 쓰는 필드(`hook_event_name`, `source`, `tool_name`, `tool_input.file_path`)만 골라 POST하고 **항상 0으로 종료**한다. JSON이 아니면 보내지 않는다. Cadora가 꺼져 있어도 에이전트를 막지 않는다. `CADORA_HOOK_URL`이 127.0.0.1의 http 주소가 아니거나 입력이 1 MiB를 넘어도 보내지 않는다.
 
 ```json
 {
@@ -438,7 +438,7 @@ POST http://127.0.0.1:<임의 포트>/hooks
 X-Cadora-Token: <CADORA_HOOK_TOKEN>
 X-Cadora-Run: <CADORA_RUN_ID>
 Content-Type: application/json
-<Claude Code가 hook에 넘긴 JSON 그대로>
+<hook JSON에서 고른 필드만 (§4.1)>
 ```
 
 - 127.0.0.1에만 바인딩하고, 토큰이 실행 중인 run과 맞지 않으면 401.
@@ -455,7 +455,7 @@ Content-Type: application/json
 | `Stop` | — | — | `agent_status(done)` |
 | `SessionEnd` | — | — | 없음 (`/clear`·`/resume`으로 세션만 바뀔 때도 온다) |
 
-실행 종료 `agent_run(status: exited)`는 SessionEnd가 아니라 에이전트 프로세스가 실제로 끝날 때 보낸다.
+실행 종료 `agent_run(status: exited)`는 SessionEnd가 아니라 에이전트 프로세스가 실제로 끝날 때 보낸다. 사용자가 Cadora에서 중지해 끝났으면 `exited` 대신 `status: stopped`로 보낸다.
 
 같은 파일 변경을 hook과 chokidar가 모두 잡으면 1초 안의 같은 `relativePath`는 hook 쪽만 보낸다.
 
@@ -473,27 +473,29 @@ interface AgentRuntime {
     wsId: string; runId: string; tool: Tool; cwd: string;
     env: Record<string, string>;      // 비밀값 + CADORA_HOOK_* 포함
     args?: string[];
-  }): Promise<{ handle: string }>;    // Herdr pane_id 또는 pty pid
+  }): Promise<{ handle: string }>;    // Herdr 세션·pane ID 또는 pty pid
   stopAgent(handle: string): Promise<void>;      // Windows는 프로세스 트리까지 종료
   sendPrompt(handle: string, text: string): Promise<void>;   // FR-16
-  attach(handle: string): TerminalStream;        // xterm.js 연결
+  attach(handle: string): TerminalStream;        // xterm.js 연결. Herdr는 그 세션의 TUI 클라이언트
+  inspect(handle: string): Promise<{ alive: boolean; status: AgentStatus | null }>;   // 앱을 다시 켰을 때 이어 보기 (Herdr, FR-04)
   onStatus(cb: (e: { handle: string; status: AgentStatus; message?: string }) => void): () => void;
-  dispose(): Promise<void>;
+  dispose(): Promise<void>;                     // Herdr 세션은 끄지 않는다(앱을 닫아도 에이전트는 계속 실행)
 }
 ```
 
 ### 5.2 HerdrRuntime — Herdr 소켓 API 대응
 
-Herdr 서버의 로컬 소켓(Windows는 named pipe)에 줄 단위 JSON으로 요청한다. 정확한 파라미터는 설치한 버전에서 `herdr api schema --json`으로 확인하고 버전을 고정한다.
+Herdr 0.9.5(앱에 포함)의 로컬 소켓(Windows는 named pipe)에 줄 단위 JSON으로 요청한다. 요청마다 새로 연결하고(응답 뒤 서버가 닫는다) 이벤트 구독만 연결을 유지한다. 파라미터는 0.9.5의 `herdr api schema --json`으로 확인했고, 버전을 올릴 때 다시 확인한다. 오류 코드는 대상별이다(`pane_not_found`, `tab_not_found`, `workspace_not_found`). Electron에 붙일 때의 주의점은 [`ARCHITECTURE.md`](ARCHITECTURE.md) §5.1에 있다.
 
 | AgentRuntime | Herdr | 메모 |
 |---|---|---|
-| `ensureWorkspace` | 세션 `cadora-<wsId>` 서버 시작 → `workspace.create` | 세션 이름 규칙으로 워크스페이스와 1:1 |
-| `startAgent` | `agent.start` (또는 `pane.split` 후 `pane.send_input`) | 환경변수 전달 방식은 S2에서 확인 |
-| `stopAgent` | `pane.close` | |
+| `ensureWorkspace` | 세션 `cadora-<wsId>` 서버(`herdr --session cadora-<wsId> server`)를 앱과 떨어진 프로세스로 시작한다. 이미 돌고 있으면 그대로 쓴다 | 세션 이름 규칙으로 워크스페이스와 1:1. 서버 상태와 소켓 주소는 `herdr --session <세션> status server --json` |
+| `startAgent` | `layout.apply`로 창 하나(`cwd`·`env`·`command`)를 만든다(작업공간이 없으면 `workspace.create` 후) | 환경변수는 창의 `env`로 넘긴다(명령줄·세션 파일에 남지 않음) |
+| `stopAgent` | `pane.close` | 세션에 Cadora 에이전트가 남지 않으면 `herdr session stop` → `session delete` |
 | `sendPrompt` | `agent.prompt` | 상태가 `blocked`·`idle`일 때만 보내고, 아니면 대기열 |
-| `attach` | `herdr terminal attach <id>`를 node-pty로 실행해 xterm.js에 연결 | 또는 사용자 터미널에 맡김 |
-| `onStatus` | `events.subscribe` → `pane.agent_status_changed` | |
+| `attach` | Herdr TUI 클라이언트(`herdr --session <세션>`)를 node-pty로 실행해 xterm.js에 연결(Windows는 OS 기본 ConPTY) | 탭을 닫거나 `ctrl+b q`로 나가도 에이전트는 계속 실행. 에이전트 창 하나에 바로 붙는 `herdr agent attach`는 아직 시험하지 않았다(§9) |
+| `onStatus` | `events.subscribe` → `pane.agent_status_changed`, `pane.closed` | 창이 닫히면 실행 종료. 구독이 끊기면 다시 구독하고 `pane.get`으로 지금 상태를 맞춘다 |
+| `inspect` | `herdr --session <세션> status server` → `pane.get`(에이전트를 감지하기 전이면 `pane.process_info`) | 서버나 창이 없으면(`pane_not_found`) 끝난 실행으로 본다 |
 
 ### 5.3 상태 대응표
 
@@ -507,7 +509,7 @@ Herdr 서버의 로컬 소켓(Windows는 named pipe)에 줄 단위 JSON으로 �
 
 ### 5.4 PtyRuntime
 
-node-pty(ConPTY)로 `claude` / `codex`를 워크스페이스 cwd와 env로 실행한다. 상태는 hook(Claude Code) 또는 프로세스 생존 여부(Codex)로만 판단하므로 `observe`가 `hooks` 또는 `process`가 된다. Windows 종료는 `taskkill /PID <pid> /T /F`로 프로세스 트리를 정리한다.
+Herdr를 쓸 수 없을 때(실행 파일이 없거나 서버를 띄우지 못함) 쓴다. node-pty(ConPTY)로 `claude` / `codex`를 워크스페이스 cwd와 env로 실행한다. 상태는 hook(Claude Code) 또는 프로세스 생존 여부(Codex)로만 판단하므로 `observe`가 `hooks` 또는 `process`가 된다. Windows 종료는 `taskkill /PID <pid> /T /F`로 프로세스 트리를 정리한다.
 
 ---
 
@@ -746,7 +748,7 @@ type SequencedEvent = { seq: Seq; event: TeamEvent };
 §10의 결정 사항을 바탕으로 서버·데스크톱 계약 테스트를 구현한다. 다음은 제품 방향을 확정한 뒤에도 실제 환경 검증이나 별도 상세 설계가 필요한 항목이다.
 
 - **오프라인 큐**: 서버는 클라이언트 시각을 재전송 기한의 증명으로 검증하지 않으며 중복 확인 기록 만료 이후에는 중복 제거를 보장하지 않는다. 기록이 없는 UUID는 새 이벤트로 처리한다. 보류 항목의 수동 재전송은 제공하지 않는다. #36·#37에서 시계 변경·로그아웃·탈퇴를 시험한다.
-- **런타임 스파이크**: Herdr의 Windows named pipe·상태 감지와 Hook 환경변수 전달 방식은 #17·#18에서 확인한다. 실패하면 node-pty 대체 경로를 사용한다.
+- **에이전트 런타임**: Herdr의 Windows named pipe·상태 감지(#17)와 Hook 환경변수 전달(#18)을 확인해 Herdr를 채택했다(2026-11-26). Herdr를 쓸 수 없으면 node-pty 대체 경로를 사용한다. 남은 확인: macOS에서 Herdr로 에이전트 실행, 앱을 다시 켜기 전부터 돌던 에이전트의 hook 수신(수신 포트와 토큰이 앱 실행마다 바뀐다), 에이전트 창 하나에 바로 붙는 `herdr agent attach`.
 - **P1 비밀값**: §1.9는 보안 설계 후 확정할 P1 초안이다. 암호화·권한·리스·감사·회수 정책 전에는 구현하지 않는다.
 - **P1 경고 전달·Discord·일정**: §10.11의 우선 범위에 따르며, 별도 기능 구현 전에 상세 API를 설계한다.
 - **운영 배포**: 팀 VM 한 대에 Docker Compose로 운영하고 TLS는 VM 플랫폼이 처리한다(`deploy/vm`). 백업·보존 용량은 배포 작업에서 정한다.
