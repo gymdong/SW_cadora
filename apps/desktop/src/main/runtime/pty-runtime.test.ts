@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PtyRuntime } from './pty-runtime';
+import { TerminalController } from './terminal-controller';
+import { openPtyTerminal } from './pty-terminal-stream';
 
 const roots: string[] = [];
 const runtimes: PtyRuntime[] = [];
@@ -53,4 +55,20 @@ it('rejects an agent working directory outside its workspace before starting a p
   await runtime.ensureWorkspace({ id: 'a', cwd: root, env: {} });
   await expect(runtime.openTerminal('a', '' as 'cmd')).rejects.toThrow('Invalid shell');
   await expect(runtime.startAgent({ wsId: 'a', runId: 'run', tool: 'codex', cwd: outside, env: {} })).rejects.toThrow('outside workspace');
+});
+
+it.skipIf(process.platform === 'win32')('routes a real shell through the terminal controller', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cadora-terminal-')); roots.push(root);
+  const runtime = new PtyRuntime(); runtimes.push(runtime);
+  await runtime.ensureWorkspace({ id: 'ws', cwd: root, env: {} });
+  let output = '';
+  const controller = new TerminalController(async (_owner, target) => {
+    if (!('wsId' in target)) throw new Error('Unsupported target');
+    return openPtyTerminal(runtime, target.wsId, target.shell);
+  }, (_owner, event) => { if (event.type === 'terminal:data') output += event.data; });
+  const { termId } = await controller.open('window', { wsId: 'ws' });
+  controller.resize('window', termId, 100, 30);
+  controller.write('window', termId, 'printf "CONTROLLER_%s\\n" READY\n');
+  await vi.waitFor(() => expect(output).toContain('CONTROLLER_READY'));
+  await controller.close('window', termId);
 });
