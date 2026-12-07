@@ -1,0 +1,23 @@
+[
+  {"path":"prisma/schema.prisma","category":"db-schema"},
+  {"path":"package.json","category":"dependency"},
+  {"path":"docker-compose.yml","category":"infra"},
+  {"path":"src/foo.test.ts","category":"test"},
+  {"path":"src/api/users.ts","category":"api"},
+  {"path":"src/components/App.tsx","category":"ui"},
+  {"path":"docs/API.md","category":"docs"},
+  {"path":"notes/memo.txt","category":"docs"},
+  {"path":"CMakeLists.txt","category":"code"},
+  {"path":"native/CMakeLists.txt","category":"code"},
+  {"path":"docs/CMakeLists.txt","category":"docs"},
+  {"path":"requirements.txt","category":"dependency"},
+  {"path":"tests/data/input.txt","category":"test"},
+  {"path":"src/app.java","category":"code"},
+  {"path":"config/.ENV","excluded":"sensitive"},
+  {"path":"config/.env.example","category":"infra"},
+  {"path":"src/.git/config","excluded":"ignored"},
+  {"path":"src/node_modules/pkg/index.js","excluded":"ignored"},
+  {"path":"../private","excluded":"outside"},
+  {"path":"src/file:stream","excluded":"outside"},
+  {"path":"C:\\work\\file","excluded":"outside"}
+]
