@@ -1322,9 +1322,10 @@
       return `<h2>팀 AI 규칙 <span class="rtag">${esc(m.path)}</span></h2>
         <div class="sub">Claude Code 같은 에이전트가 읽는 지시문이에요. 팀장이 쓴 내용을 확인한 뒤 이 워크스페이스 폴더의 ${esc(m.path)}에 써요.</div>
         <pre class="rcmd rrules">${esc(m.content)}</pre>
+        ${m.hidden ? '<div class="merr">규칙에 화면에 보이지 않는 글자가 있어 쓰지 않아요. 팀장에게 규칙을 다시 저장해 달라고 하세요.</div>' : ''}
         ${m.exists ? `<div class="merr">폴더에 ${esc(m.path)}가 이미 있어요. 덮어쓰면 원래 내용은 사라져요.</div>` : ''}
         ${m.err ? `<div class="merr">${esc(m.err)}</div>` : ''}
-        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn ${m.exists ? 'danger' : 'primary'}" data-act="real-airules-write" ${m.busy ? 'disabled' : ''}>${m.exists ? '덮어쓰기' : '폴더에 쓰기'}</button></div>`;
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn ${m.exists ? 'danger' : 'primary'}" data-act="real-airules-write" ${m.busy || m.hidden ? 'disabled' : ''}>${m.exists ? '덮어쓰기' : '폴더에 쓰기'}</button></div>`;
     }
     if (m.type === 'real-team-config') {
       const ta = (id, key, ph, rows = 3) => `<textarea id="${id}" data-input="${id}" rows="${rows}" placeholder="${esc(ph)}" spellcheck="false">${esc(m[key] || '')}</textarea>`;
@@ -1526,7 +1527,9 @@
     'real-svc': d => { const w = realWs(realSel); if (w && w.team) R.setTeamService(w.id, d.id, !w.team.services[d.id]); },
     'real-script-open': d => {
       const w = realWs(realSel), C = w && w.team && R.teamConfig(w.team.id), s = C && C.snap && C.snap.config.scripts.find(x => x.id === d.id);
-      if (s) ui.modal = { type: 'real-script', wsId: w.id, name: s.name, command: s.command };
+      if (!s) return;
+      if (R.hasHidden(s.command)) { toast('이 스크립트에는 화면에 보이지 않는 글자가 있어 실행하지 않아요. 팀장에게 명령을 다시 저장해 달라고 하세요.'); return; }
+      ui.modal = { type: 'real-script', wsId: w.id, name: s.name, command: s.command };
     },
     'real-script-run': () => {
       const m = ui.modal; if (!m || m.type !== 'real-script') return;
@@ -1535,10 +1538,10 @@
     },
     'real-airules-open': () => {
       const w = realWs(realSel), C = w && w.team && R.teamConfig(w.team.id), snap = C && C.snap;
-      if (snap && snap.config.aiRules) ui.modal = { type: 'real-airules', wsId: w.id, version: snap.version, path: snap.config.aiRules.path, content: snap.config.aiRules.content, exists: false };
+      if (snap && snap.config.aiRules) ui.modal = { type: 'real-airules', wsId: w.id, version: snap.version, path: snap.config.aiRules.path, content: snap.config.aiRules.content, exists: false, hidden: R.hasHidden(snap.config.aiRules.content, true) };
     },
     'real-airules-write': () => {
-      const m = ui.modal; if (!m || m.type !== 'real-airules' || m.busy) return;
+      const m = ui.modal; if (!m || m.type !== 'real-airules' || m.busy || m.hidden) return;
       m.busy = true; m.err = null;
       R.writeAiRules(m.wsId, m.version, m.exists).then(r => {
         if (ui.modal !== m) return;

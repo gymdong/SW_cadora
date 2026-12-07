@@ -10,6 +10,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import { AuthError } from './auth';
 import { isAiRulesPath, isBranch, isCloneUrl } from './team';
 import { safeFolderName } from './workspaces';
+import { hasHidden } from '../shared/text';
 
 const isCode = (e: unknown, code: string) => typeof e === 'object' && e !== null && (e as NodeJS.ErrnoException).code === code;
 
@@ -164,6 +165,7 @@ export class RepoCloner {
 export async function writeAiRulesFile(root: string, relPath: string, content: string, overwrite: boolean): Promise<'written' | 'exists'> {
   if (!isAiRulesPath(relPath)) throw new AuthError('invalid_input', 'AI 규칙 파일 이름이 허용된 이름이 아니에요.');
   if (typeof content !== 'string' || !content) throw new AuthError('invalid_input', 'AI 규칙 내용이 비어 있어요.');
+  if (hasHidden(content, true)) throw new AuthError('unsafe_content', 'AI 규칙에 화면에 보이지 않는 글자가 있어 쓰지 않았어요. 팀장에게 규칙을 다시 저장해 달라고 하세요.');
   if (!isAbsolute(root)) throw new AuthError('invalid_input', '워크스페이스 폴더가 올바르지 않아요.');
   const base = resolve(root);
   if (!(await fs.stat(base)).isDirectory()) throw new AuthError('invalid_input', '워크스페이스 폴더를 찾지 못했어요.');

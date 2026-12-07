@@ -39,6 +39,7 @@ import type {
   TeamType,
   TerminalInfo,
 } from '../../../shared/bridge';
+import { hasHidden } from '../../../shared/text';
 
 /** Cadora 계정 화면 상태. checking: 시작 직후 확인 중, offline: 저장된 로그인이 있는데 서버에 닿지 못함. */
 export interface AuthView {
@@ -439,6 +440,7 @@ async function loadTeams(): Promise<void> {
 // ───────────── 팀 워크스페이스(팀 설정 · 준비 단계 · 이 PC 폴더 연결) ─────────────
 // 팀과는 설정과 준비 상태(정해진 값)만 주고받는다. 폴더 경로 · 탭 · 터미널 · 명령 출력은 이 PC에만 둔다.
 const NO_API = { ok: false as const, error: '앱 기능을 쓸 수 없어요.' };
+const HIDDEN_SCRIPT = '이 스크립트에는 화면에 보이지 않는 글자가 있어 실행하지 않았어요. 팀장에게 명령을 다시 저장해 달라고 하세요.';
 const EMPTY_CONFIG = (): TeamConfig => ({ repo: null, scripts: [], pinnedTabs: [], materials: [], services: [], aiRules: null, secrets: [], watch: { extraIgnore: [] } });
 /** 이 PC 워크스페이스 이름은 40자까지다. */
 const localName = (n: string) => Array.from(n.trim()).slice(0, 40).join('') || '팀 워크스페이스';
@@ -491,6 +493,8 @@ const team = {
   loadTeamConfig,
   linkedWs,
   emptyConfig: EMPTY_CONFIG,
+  /** 확인 창에 보인 것과 실제 실행 · 저장이 달라질 수 있는 글자가 있는지 */
+  hasHidden,
   /** 팀 서버에 팀을 만들고(내가 팀장) 이 PC에 연결된 워크스페이스를 만든다. */
   async createTeamWorkspace(input: { name: string; type: TeamType; folder: string | null; repoUrl: string; branch: string }) {
     if (!api) return NO_API;
@@ -589,6 +593,7 @@ const team = {
     if (!api) return false;
     const done = await guard(
       (async () => {
+        if (hasHidden(command)) throw new Error(HIDDEN_SCRIPT);
         await syncTermSize(true);
         const t = await api.terminal.open(wsId);
         state.activeTerm[wsId] = t.termId;

@@ -22,6 +22,7 @@ import type {
   TeamSummary,
   TeamType,
 } from '../shared/bridge';
+import { hasHidden } from '../shared/text';
 
 export const TEAM_TYPES = ['DEV_TEAM', 'ASSIGNMENT', 'CONTEST', 'CUSTOM'] as const satisfies readonly TeamType[];
 export const INVITE_ROLES = ['MEMBER', 'VIEWER'] as const satisfies readonly InviteRole[];
@@ -174,7 +175,8 @@ export function parseSnapshot(data: unknown): TeamConfigSnapshot | null {
   };
 }
 
-const Plain = (max: number) => z.string().min(1).max(max).refine((s) => !hasControl(s) && s.trim() === s);
+// 보이지 않는 글자(제어 · 방향 · 폭 없는 글자)는 받지 않는다: 팀원 확인 창에 보인 것과 실제 실행 · 저장이 달라질 수 있다.
+const Plain = (max: number) => z.string().min(1).max(max).refine((s) => !hasHidden(s) && s.trim() === s);
 const OutId = z.string().regex(/^[A-Za-z0-9_-]{1,40}$/);
 const uniqueIds = (a: Array<{ id: string }>) => new Set(a.map((x) => x.id)).size === a.length;
 const LinkOut = z.object({ id: OutId, title: Plain(100), url: z.string().refine(isWebUrl) }).strict();
@@ -201,7 +203,7 @@ export const TeamConfigSchema = z
     pinnedTabs: z.array(LinkOut).max(LIST_MAX).refine(uniqueIds),
     materials: z.array(LinkOut).max(LIST_MAX).refine(uniqueIds),
     services: z.array(z.object({ id: OutId, name: Plain(100), url: z.string().refine(isWebUrl) }).strict()).max(LIST_MAX).refine(uniqueIds),
-    aiRules: z.object({ path: z.string().refine(isAiRulesPath), content: z.string().min(1).max(AI_RULES_MAX) }).strict().nullable(),
+    aiRules: z.object({ path: z.string().refine(isAiRulesPath), content: z.string().min(1).max(AI_RULES_MAX).refine((s) => !hasHidden(s, true)) }).strict().nullable(),
     secrets: z.array(z.object({ name: z.string().min(1).max(200) }).strict()).max(100),
     watch: z.object({ extraIgnore: z.array(z.string().max(500)).max(200) }).strict(),
   })
@@ -222,10 +224,10 @@ export function configProblem(e: z.ZodError): string {
   const [sec, idx, field] = i?.path ?? [];
   const where = SECTION[String(sec)] ?? '팀 설정';
   if (sec === 'repo') return idx === 'baseBranch' ? '기준 브랜치 이름이 git 규칙에 맞지 않아요.' : '저장소 주소는 https://로 시작해야 해요(아이디·비밀번호는 넣지 마세요).';
-  if (sec === 'aiRules') return idx === 'path' ? `AI 규칙 파일은 ${AI_RULE_FILES.join(', ')} 중 하나여야 해요.` : `AI 규칙 내용은 1~${AI_RULES_MAX}자로 써 주세요.`;
+  if (sec === 'aiRules') return idx === 'path' ? `AI 규칙 파일은 ${AI_RULE_FILES.join(', ')} 중 하나여야 해요.` : `AI 규칙 내용은 1~${AI_RULES_MAX}자로, 보이지 않는 글자 없이 써 주세요.`;
   const row = typeof idx === 'number' ? ` ${idx + 1}번째 줄` : '';
   if (field === 'url') return `${where}${row}의 주소는 http:// 또는 https://로 시작해야 해요.`;
-  if (typeof idx === 'number') return `${where}${row}을 확인해 주세요(이름 1~100자, 명령 1~1000자, 앞뒤 공백 없이).`;
+  if (typeof idx === 'number') return `${where}${row}을 확인해 주세요(이름 1~100자, 명령 1~1000자, 앞뒤 공백 · 보이지 않는 글자 없이).`;
   if (i?.code === 'too_big') return `${where}은 ${LIST_MAX}개까지 넣을 수 있어요.`;
   return `${where} 형식이 올바르지 않아요.`;
 }
