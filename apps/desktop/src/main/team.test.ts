@@ -63,7 +63,7 @@ describe('초대 코드·팀 이름 검사', () => {
 describe('팀 목록·만들기', () => {
   it('목록을 검사해서 넘기고, 형식이 다르면(id에 경로 문자 등) 받지 않는다', async () => {
     const ok = fake({ 'GET /workspaces': () => ({ status: 200, data: [{ id: 'cw1', name: ' 팀 ', type: 'DEV_TEAM', configVersion: 0, discordUrl: null, myRole: 'LEADER' }] }) });
-    expect(await ok.team.list()).toEqual([{ id: 'cw1', name: '팀', type: 'DEV_TEAM', myRole: 'LEADER' }]);
+    expect(await ok.team.list()).toEqual([{ id: 'cw1', name: '팀', type: 'DEV_TEAM', myRole: 'LEADER', configVersion: 0 }]);
     for (const id of ['../x', 'CW1', 'a/b', '']) {
       const bad = fake({ 'GET /workspaces': () => ({ status: 200, data: [{ id, name: 'x', type: 'DEV_TEAM', myRole: 'MEMBER' }] }) });
       await expect(bad.team.list()).rejects.toMatchObject({ code: 'invalid_response' });
@@ -72,7 +72,7 @@ describe('팀 목록·만들기', () => {
 
   it('다듬은 이름으로 만들고, 만든 사람은 팀장이다', async () => {
     const t = fake({ 'POST /workspaces': () => ({ status: 201, data: { id: 'cw2', name: '새 팀', type: 'CONTEST', configVersion: 0, discordUrl: null } }) });
-    expect(await t.team.create('  새 팀  ', 'CONTEST')).toEqual({ id: 'cw2', name: '새 팀', type: 'CONTEST', myRole: 'LEADER' });
+    expect(await t.team.create('  새 팀  ', 'CONTEST')).toEqual({ id: 'cw2', name: '새 팀', type: 'CONTEST', myRole: 'LEADER', configVersion: 0 });
     expect(t.calls).toEqual([{ method: 'POST', path: '/workspaces', body: { name: '새 팀', type: 'CONTEST' } }]);
   });
 
@@ -106,8 +106,8 @@ describe('팀원', () => {
     expect(await t.team.members('cw1')).toEqual({
       visible: true,
       members: [
-        { userId: ME, displayName: '나', role: 'LEADER', isMe: true },
-        { userId: 'cu2', displayName: '민수', role: 'MEMBER', isMe: false },
+        { userId: ME, displayName: '나', role: 'LEADER', isMe: true, appliedVersion: 0, onboarding: null },
+        { userId: 'cu2', displayName: '민수', role: 'MEMBER', isMe: false, appliedVersion: 0, onboarding: null },
       ],
     });
     expect(await t.team.members('cw2')).toEqual({ visible: false, members: [] });
@@ -183,7 +183,7 @@ describe('초대', () => {
       'GET /workspaces/cw1': () => ({ status: 200, data: { id: 'cw1', name: '캡스톤', type: 'DEV_TEAM', configVersion: 0, discordUrl: null, myRole: 'VIEWER' } }),
     });
     expect(await t.team.preview(`cadora://invite/${CODE}`)).toEqual({ teamName: '캡스톤', inviterName: '건한', role: 'MEMBER', expiresAt: '2026-12-14T00:00:00Z' });
-    expect(await t.team.accept(` ${CODE} `)).toEqual({ id: 'cw1', name: '캡스톤', type: 'DEV_TEAM', myRole: 'VIEWER' });
+    expect(await t.team.accept(` ${CODE} `)).toEqual({ id: 'cw1', name: '캡스톤', type: 'DEV_TEAM', myRole: 'VIEWER', configVersion: 0 });
     expect(t.calls[1]).toEqual({ method: 'POST', path: `/invites/${CODE}/accept`, body: {} });
   });
 

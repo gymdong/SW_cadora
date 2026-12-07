@@ -7,7 +7,7 @@ import { app } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import type { CreateWorkspaceInput, LocalWorkspaceView, WorkspaceState, WorkspaceType } from '../shared/bridge';
+import type { CreateWorkspaceInput, LocalTeamLink, LocalWorkspaceView, WorkspaceState, WorkspaceType } from '../shared/bridge';
 import { isReservedEnvName } from './env';
 import { emit } from './events';
 import { isValidEnvName, maskValue } from './rules';
@@ -34,7 +34,23 @@ interface StoredWorkspace {
   activeTabId: string | null;
   /** enc: safeStorage로 암호화한 값, masked: 저장할 때 만든 가린 값(목록을 보여 줄 때 복호화하지 않는다). */
   env: Array<{ name: string; enc: string; masked: string }>;
+  /** 연결한 팀(팀 서버의 팀 워크스페이스). 0.5.x에서 만든 목록에는 없다. */
+  team?: LocalTeamLink;
   createdAt: string;
+}
+
+/** 팀 서버 id(소문자·숫자)와 서비스 id. 저장 파일을 손으로 고쳐도 이상한 값은 버린다. */
+const TEAM_ID = /^[a-z0-9]{1,64}$/;
+function cleanTeamLink(raw: unknown): LocalTeamLink | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const t = raw as Partial<LocalTeamLink>;
+  if (typeof t.id !== 'string' || !TEAM_ID.test(t.id)) return undefined;
+  const services: Record<string, boolean> = {};
+  if (t.services && typeof t.services === 'object') {
+    for (const [k, v] of Object.entries(t.services).slice(0, 500)) if (k.length <= 200 && v === true) services[k] = true;
+  }
+  const v = Number(t.appliedVersion);
+  return { id: t.id, appliedVersion: Number.isInteger(v) && v >= 0 ? v : 0, services, cloned: t.cloned === true };
 }
 
 interface StoreFile {
@@ -66,6 +82,12 @@ export function validateName(name: string): string {
   return n;
 }
 
+/** 새 워크스페이스·받은 저장소의 기본 위치: 문서\Cadora. 테스트·시연용으로 CADORA_WORKSPACES_ROOT(절대경로)를 주면 그 아래. */
+export function defaultWorkspaceRoot(): string {
+  const override = process.env['CADORA_WORKSPACES_ROOT'];
+  return override && isAbsolute(override) ? override : join(app.getPath('documents'), 'Cadora');
+}
+
 export class WorkspaceManager {
   private readonly file = join(app.getPath('userData'), 'workspaces.json');
   private data: StoreFile;
@@ -81,6 +103,11 @@ export class WorkspaceManager {
     this.loadFailed = !ok;
     if (!ok) console.warn('[cadora] 워크스페이스 목록 파일을 읽지 못했어요. 빈 목록으로 시작하고, 원래 파일은 저장하기 전에 옆에 남겨요.');
     this.data = { version: 1, workspaces: Array.isArray(loaded?.workspaces) ? loaded.workspaces : [] };
+    for (const w of this.data.workspaces) {
+      const team = cleanTeamLink(w.team);
+      if (team && !this.data.workspaces.some((x) => x !== w && x.team?.id === team.id && x.createdAt < w.createdAt)) w.team = team;
+      else delete w.team;
+    }
     // 앱을 새로 켜면 실행 중이던 화면은 없으므로 active였던 워크스페이스는 background로 돌린다.
     for (const w of this.data.workspaces) if (w.state === 'active') w.state = 'background';
   }
@@ -101,7 +128,7 @@ export class WorkspaceManager {
   private view(w: StoredWorkspace): LocalWorkspaceView {
     return {
       id: w.id,
-      kind: 'personal',
+      kind: w.team ? 'team' : 'personal',
       name: w.name,
       type: w.type,
       state: w.state,
@@ -109,6 +136,7 @@ export class WorkspaceManager {
       partition: w.partition,
       downloadDir: w.downloadDir,
       env: w.env.map((e) => ({ name: e.name, masked: e.masked || '••••' })),
+      team: w.team ? { ...w.team, services: { ...w.team.services } } : null,
       createdAt: w.createdAt,
     };
   }
@@ -140,14 +168,14 @@ export class WorkspaceManager {
       localPath = resolve(input.localPath);
       if (existsSync(localPath) && !statSync(localPath).isDirectory()) throw new Error('선택한 경로가 폴더가 아니에요.');
     } else {
-      // 기본 위치: 문서\Cadora\<이름>. 테스트·시연용으로 CADORA_WORKSPACES_ROOT(절대경로)를 주면 그 아래에 만든다.
-      const override = process.env['CADORA_WORKSPACES_ROOT'];
-      const root = override && isAbsolute(override) ? override : join(app.getPath('documents'), 'Cadora');
-      localPath = join(root, safeFolderName(name));
+      localPath = join(defaultWorkspaceRoot(), safeFolderName(name));
     }
     if (this.data.workspaces.some((w) => w.localPath.toLowerCase() === localPath.toLowerCase())) {
       throw new Error('이미 다른 워크스페이스가 쓰는 폴더예요.');
     }
+    const team = input.team ? cleanTeamLink({ ...input.team, services: {} }) : undefined;
+    if (input.team && !team) throw new Error('팀 정보가 올바르지 않아요.');
+    if (team) this.assertTeamFree(team.id, null);
     mkdirSync(localPath, { recursive: true });
     const id = newId('ws');
     const w: StoredWorkspace = {
@@ -161,9 +189,47 @@ export class WorkspaceManager {
       tabs: [],
       activeTabId: null,
       env: [],
+      ...(team ? { team } : {}),
       createdAt: new Date().toISOString(),
     };
     this.data.workspaces.push(w);
+    this.save();
+    return this.view(w);
+  }
+
+  /** 한 팀은 이 PC의 워크스페이스 하나에만 연결한다. */
+  private assertTeamFree(teamId: string, exceptId: string | null): void {
+    const other = this.data.workspaces.find((w) => w.id !== exceptId && w.team?.id === teamId);
+    if (other) throw new Error(`이 팀은 이미 "${other.name}" 워크스페이스에 연결돼 있어요.`);
+  }
+
+  /** 팀에 연결하거나(link) 끊는다(null). 끊어도 폴더·탭·터미널은 그대로다. */
+  linkTeam(id: string, link: { teamId: string; appliedVersion: number } | null): LocalWorkspaceView {
+    const w = this.get(id);
+    if (link === null) delete w.team;
+    else {
+      const team = cleanTeamLink({ id: link.teamId, appliedVersion: link.appliedVersion, services: {} });
+      if (!team) throw new Error('팀 정보가 올바르지 않아요.');
+      this.assertTeamFree(team.id, id);
+      w.team = w.team?.id === team.id ? { ...w.team, appliedVersion: team.appliedVersion } : team;
+    }
+    this.save();
+    return this.view(w);
+  }
+
+  /** 적용한 팀 설정 버전·필요한 서비스 체크를 저장한다. */
+  setTeamProgress(id: string, patch: { appliedVersion?: number; serviceId?: string; done?: boolean }): LocalWorkspaceView {
+    const w = this.get(id);
+    if (!w.team) throw new Error('팀에 연결된 워크스페이스가 아니에요.');
+    if (patch.appliedVersion !== undefined) {
+      if (!Number.isInteger(patch.appliedVersion) || patch.appliedVersion < 0) throw new Error('설정 버전이 올바르지 않아요.');
+      w.team.appliedVersion = patch.appliedVersion;
+    }
+    if (patch.serviceId !== undefined) {
+      if (typeof patch.serviceId !== 'string' || !patch.serviceId || patch.serviceId.length > 200) throw new Error('서비스 정보가 올바르지 않아요.');
+      if (patch.done) w.team.services[patch.serviceId] = true;
+      else delete w.team.services[patch.serviceId];
+    }
     this.save();
     return this.view(w);
   }

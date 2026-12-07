@@ -12,13 +12,15 @@ import type { AuthBackend } from './auth-backend';
 import { CLIENT_ID_PATTERN } from './local-auth-server';
 import type { BrowserManager } from './browser';
 import { INVITE_HOURS_MAX, INVITE_INPUT_MAX, INVITE_ROLES, SERVER_ID, TEAM_TYPES, type TeamService } from './team';
+import { writeAiRulesFile, type RepoCloner } from './team-setup';
+import type { CalendarStore } from './calendar';
 import { secretStoreAvailable } from './secrets';
 import type { TerminalManager } from './terminals';
 import { defaultShell } from './terminals';
 import { baseEnv, withWorkspaceEnv } from './env';
 import type { ProjectWatcher } from './watcher';
-import { WORKSPACE_TYPES, type WorkspaceManager } from './workspaces';
-import type { RuntimeInfo } from '../shared/bridge';
+import { WORKSPACE_TYPES, defaultWorkspaceRoot, type WorkspaceManager } from './workspaces';
+import type { RuntimeInfo, TeamConfig, TeamOnboarding } from '../shared/bridge';
 
 const Id = (prefix: string) => z.string().regex(new RegExp(`^${prefix}_[a-f0-9]{12}$`));
 const WsId = Id('ws');
@@ -50,6 +52,8 @@ export interface Services {
   auth: AuthService;
   backend: AuthBackend;
   team: TeamService;
+  cloner: RepoCloner;
+  calendar: CalendarStore;
   apps: AppLauncher;
   profileRoot: string;
   isAppUrl: (url: string) => boolean;
@@ -130,7 +134,72 @@ export function registerIpc(s: Services): void {
   const ServerId = z.string().regex(SERVER_ID);
   const InviteInput = z.string().min(1).max(INVITE_INPUT_MAX);
   handle('team:teams', z.tuple([]), () => s.team.list());
-  handle('team:createTeam', z.tuple([z.string().min(1).max(400), z.enum(TEAM_TYPES)]), ([name, type]) => s.team.create(name, type));
+  // 팀 설정 내용은 TeamService가 자세히 검사한다(어느 줄이 틀렸는지 안내). 여기서는 모양과 크기만 본다.
+  const ConfigArg = z.object({}).passthrough();
+  handle('team:createTeam', z.tuple([z.string().min(1).max(400), z.enum(TEAM_TYPES), ConfigArg.nullable().optional()]), ([name, type, config]) =>
+    s.team.create(name, type, (config ?? null) as TeamConfig | null),
+  );
+  handle('team:teamInfo', z.tuple([ServerId]), ([id]) => s.team.info(id));
+  handle('team:config', z.tuple([ServerId]), ([id]) => s.team.config(id));
+  handle('team:saveConfig', z.tuple([ServerId, z.number().int().min(0).max(1_000_000_000), ConfigArg, z.string().max(2000)]), ([id, base, config, summary]) =>
+    s.team.saveConfig(id, base, config as unknown as TeamConfig, summary),
+  );
+  handle('team:reportSync', z.tuple([ServerId, z.number().int().min(0).max(1_000_000_000), z.object({}).passthrough()]), ([id, version, onboarding]) =>
+    s.team.reportSync(id, version, onboarding as unknown as TeamOnboarding),
+  );
+  // 저장소 주소·브랜치는 화면이 아니라 팀 서버에서 다시 읽는다.
+  handle('team:cloneRepo', z.tuple([ServerId, z.string().min(1).max(1024).nullable()]), async ([id, parentDir]) => {
+    const snap = await s.team.config(id);
+    const repo = snap?.config.repo;
+    if (!repo) throw new Error('팀 설정에 저장소가 없어요. 이미 있는 폴더를 고르거나 새 폴더로 시작하세요.');
+    return s.cloner.clone(repo.url, repo.baseBranch, parentDir ?? defaultWorkspaceRoot());
+  });
+  handle('team:cancelClone', z.tuple([]), () => s.cloner.cancel());
+  handle('team:writeAiRules', z.tuple([WsId, z.number().int().min(1).max(1_000_000_000), z.boolean()]), async ([wsId, version, overwrite]) => {
+    const w = s.workspaces.get(wsId);
+    if (!w.team) throw new Error('팀에 연결된 워크스페이스가 아니에요.');
+    const snap = await s.team.config(w.team.id);
+    if (!snap || snap.version !== version) throw new Error('팀 설정이 바뀌었어요. 새 설정을 확인한 뒤 다시 눌러 주세요.');
+    const rules = snap.config.aiRules;
+    if (!rules) throw new Error('팀 설정에 AI 규칙이 없어요.');
+    return { status: await writeAiRulesFile(w.localPath, rules.path, rules.content, overwrite) };
+  });
+
+  // 캘린더(이 PC에만 저장)
+  const CalId = z.string().regex(/^c_[0-9a-f]{12}$/);
+  const CheckId = z.string().regex(/^k_[0-9a-f]{12}$/);
+  const CalKind = z.enum(['deadline', 'event']);
+  handle('calendar:list', z.tuple([]), () => s.calendar.list());
+  handle(
+    'calendar:add',
+    z.tuple([z.object({ wsId: WsId.nullable(), title: z.string().max(400), date: z.string().max(10), time: z.string().max(5).nullable(), kind: CalKind }).strict()]),
+    ([input]) => s.calendar.add(input),
+  );
+  handle(
+    'calendar:update',
+    z.tuple([
+      CalId,
+      z
+        .object({
+          title: z.string().max(400).optional(),
+          date: z.string().max(10).optional(),
+          time: z.string().max(5).nullable().optional(),
+          kind: CalKind.optional(),
+          done: z.boolean().optional(),
+          wsId: WsId.nullable().optional(),
+          checklist: z
+            .union([
+              z.object({ add: z.string().max(400) }).strict(),
+              z.object({ id: CheckId, done: z.boolean() }).strict(),
+              z.object({ id: CheckId, remove: z.literal(true) }).strict(),
+            ])
+            .optional(),
+        })
+        .strict(),
+    ]),
+    ([id, patch]) => s.calendar.update(id, patch),
+  );
+  handle('calendar:remove', z.tuple([CalId]), ([id]) => s.calendar.remove(id));
   handle('team:members', z.tuple([ServerId]), ([id]) => s.team.members(id));
   handle('team:invites', z.tuple([ServerId]), ([id]) => s.team.invites(id));
   handle('team:createInvite', z.tuple([ServerId, z.enum(INVITE_ROLES), z.number().int().min(1).max(INVITE_HOURS_MAX)]), ([id, role, hours]) =>
@@ -147,7 +216,16 @@ export function registerIpc(s: Services): void {
   handle('workspace:list', z.tuple([]), () => s.workspaces.list());
   handle(
     'workspace:create',
-    z.tuple([z.object({ name: z.string().max(100), type: z.enum(WORKSPACE_TYPES as [string, ...string[]]), localPath: z.string().max(1024).optional() }).strict()]),
+    z.tuple([
+      z
+        .object({
+          name: z.string().max(100),
+          type: z.enum(WORKSPACE_TYPES as [string, ...string[]]),
+          localPath: z.string().max(1024).optional(),
+          team: z.object({ id: z.string().regex(SERVER_ID), appliedVersion: z.number().int().min(0).max(1_000_000_000), cloned: z.boolean().optional() }).strict().optional(),
+        })
+        .strict(),
+    ]),
     async ([input]) => {
       const w = s.workspaces.create(input as Parameters<WorkspaceManager['create']>[0]);
       await s.watcher.watch(w.id, w.localPath, w.downloadDir).catch(() => undefined);
@@ -160,6 +238,7 @@ export function registerIpc(s: Services): void {
     await s.terminals.closeWorkspace(id);
     await s.watcher.unwatch(id);
     const removed = s.workspaces.remove(id);
+    s.calendar.detachWorkspace(id);
     await s.browser.dispose(id, removed.partition, s.profileRoot);
   });
   handle('workspace:activate', z.tuple([WsId]), ([id]) => s.workspaces.setState(id, 'active'));
@@ -173,6 +252,16 @@ export function registerIpc(s: Services): void {
     const err = await shell.openPath(s.workspaces.get(id).localPath);
     if (err) throw new Error(err);
   });
+  handle(
+    'workspace:linkTeam',
+    z.tuple([WsId, z.object({ teamId: z.string().regex(SERVER_ID), appliedVersion: z.number().int().min(0).max(1_000_000_000) }).strict().nullable()]),
+    ([id, link]) => s.workspaces.linkTeam(id, link),
+  );
+  handle(
+    'workspace:setTeamProgress',
+    z.tuple([WsId, z.object({ appliedVersion: z.number().int().min(0).max(1_000_000_000).optional(), serviceId: z.string().min(1).max(200).optional(), done: z.boolean().optional() }).strict()]),
+    ([id, patch]) => s.workspaces.setTeamProgress(id, patch),
+  );
   handle('workspace:pickFolder', z.tuple([]), async () => {
     const r = await dialog.showOpenDialog(s.win, { title: '워크스페이스 폴더 선택', properties: ['openDirectory', 'createDirectory'] });
     return r.canceled ? null : (r.filePaths[0] ?? null);

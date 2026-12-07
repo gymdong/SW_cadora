@@ -13,7 +13,8 @@ export type WorkspaceState = 'active' | 'background' | 'sleep';
 /** 화면에 보내는 워크스페이스. 환경변수 값은 절대 담지 않고 이름과 가린 값만 보낸다. */
 export interface LocalWorkspaceView {
   id: string;
-  kind: 'personal';
+  /** team: 팀 서버의 팀(팀 워크스페이스)에 연결한 워크스페이스. 연결 정보는 이 PC에만 있다. */
+  kind: 'personal' | 'team';
   name: string;
   type: WorkspaceType;
   state: WorkspaceState;
@@ -22,7 +23,20 @@ export interface LocalWorkspaceView {
   partition: string;
   downloadDir: string;
   env: Array<{ name: string; masked: string }>;
+  team: LocalTeamLink | null;
   createdAt: string;
+}
+
+/** 이 PC의 워크스페이스가 연결된 팀(팀 서버의 팀 워크스페이스). 폴더 경로와 함께 이 PC에만 저장한다. */
+export interface LocalTeamLink {
+  /** 팀 서버의 팀 id */
+  id: string;
+  /** 이 PC에 적용한 팀 설정 버전(0이면 아직 없음) */
+  appliedVersion: number;
+  /** 필요한 서비스 체크(서비스 id → 끝냄) */
+  services: Record<string, boolean>;
+  /** 팀 저장소를 받아(git clone) 만든 폴더인지 */
+  cloned: boolean;
 }
 
 export interface CreateWorkspaceInput {
@@ -30,6 +44,8 @@ export interface CreateWorkspaceInput {
   type: WorkspaceType;
   /** 비우면 문서\Cadora\<이름> 아래에 만든다. */
   localPath?: string;
+  /** 팀 워크스페이스로 만들 때: 연결할 팀과 적용한 설정 버전 */
+  team?: { id: string; appliedVersion: number; cloned?: boolean };
 }
 
 export interface Rect {
@@ -158,13 +174,18 @@ export interface TeamSummary {
   /** TeamType 중 하나. 서버가 새 종류를 보내면 그대로 온다(화면은 "기타"로 보인다). */
   type: string;
   myRole: Role;
+  /** 팀 설정(공유 층) 최신 버전. 0이면 아직 설정이 없다. */
+  configVersion: number;
 }
-
 export interface TeamMember {
   userId: string;
   displayName: string;
   role: Role;
   isMe: boolean;
+  /** 이 팀원이 적용한 팀 설정 버전(0: 아직 없음) */
+  appliedVersion: number;
+  /** 이 팀원의 준비 단계(§1.6). 아직 보낸 적이 없으면 null */
+  onboarding: TeamOnboarding | null;
 }
 
 /** 팀원 목록. 보기 전용(VIEWER)은 서버가 목록을 주지 않는다(visible: false). */
@@ -199,6 +220,79 @@ export interface TeamInvitePreview {
   role: InviteRole;
   expiresAt: string;
 }
+
+/** 팀 설정(공유 층, §1.4)의 링크 항목. 주소는 http(s)만 받는다. */
+export interface TeamLink {
+  id: string;
+  title: string;
+  url: string;
+}
+export interface TeamServiceLink {
+  id: string;
+  name: string;
+  url: string;
+}
+/** 팀 실행 스크립트. 팀장이 정한 명령이라 팀원 PC에서는 매번 명령을 보여 주고 확인을 받은 뒤에만 실행한다. */
+export interface TeamScript {
+  id: string;
+  name: string;
+  command: string;
+  autoStart: boolean;
+  requiresApproval: boolean;
+  port?: number;
+  host?: string;
+}
+export interface TeamConfig {
+  repo: { url: string; baseBranch: string } | null;
+  scripts: TeamScript[];
+  pinnedTabs: TeamLink[];
+  materials: TeamLink[];
+  services: TeamServiceLink[];
+  /** 팀 AI 규칙 파일(예: CLAUDE.md). 팀원이 내용을 보고 확인해야 폴더에 쓴다. */
+  aiRules: { path: string; content: string } | null;
+  secrets: Array<{ name: string }>;
+  watch: { extraIgnore: string[] };
+}
+/** 팀 설정 한 버전. 보기 전용(VIEWER)은 저장소·고정 탭·자료·서비스만 받는다(viewerOnly). */
+export interface TeamConfigSnapshot {
+  version: number;
+  config: TeamConfig;
+  viewerOnly: boolean;
+  authorId: string;
+  createdAt: string;
+}
+export type OnboardingStepId = 'clone' | 'install' | 'secrets' | 'services' | 'server';
+export type OnboardingStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
+/** 팀원 준비 단계(§1.6). 정해진 값만 보낸다(폴더 경로·명령 출력은 보내지 않는다). */
+export interface TeamOnboarding {
+  steps: Array<{ id: OnboardingStepId; status: OnboardingStatus }>;
+  services: Array<{ id: string; done: boolean }>;
+}
+/** 캘린더 항목(FR-20). 이 PC에만 저장한다. wsId가 null이면 워크스페이스와 상관없는 내 일정. */
+export interface CalendarItem {
+  id: string;
+  wsId: string | null;
+  title: string;
+  /** YYYY-MM-DD */
+  date: string;
+  /** HH:MM, 하루 종일이면 null */
+  time: string | null;
+  kind: 'deadline' | 'event';
+  done: boolean;
+  checklist: Array<{ id: string; text: string; done: boolean }>;
+  createdAt: string;
+}
+export interface CalendarInput {
+  wsId: string | null;
+  title: string;
+  date: string;
+  time: string | null;
+  kind: 'deadline' | 'event';
+}
+export type CalendarPatch = Partial<Pick<CalendarItem, 'title' | 'date' | 'time' | 'kind' | 'done' | 'wsId'>> & {
+  /** 체크리스트: 추가(text), 체크(id, done), 지우기(id, remove) */
+  checklist?: { add: string } | { id: string; done: boolean } | { id: string; remove: true };
+};
 
 /** 로그인 시작 결과. 화면에는 사용자가 입력할 코드와 GitHub 주소만 준다(deviceCode는 main에만 있다). */
 export interface LoginStart {
@@ -246,6 +340,10 @@ export interface CadoraBridge {
     removeEnv(id: string, name: string): Promise<LocalWorkspaceView>;
     openFolder(id: string): Promise<void>;
     pickFolder(): Promise<string | null>;
+    /** 팀(팀 서버의 팀 워크스페이스)에 연결하거나(link) 연결을 끊는다(null). 한 팀은 이 PC의 워크스페이스 하나에만 연결한다. */
+    linkTeam(id: string, link: { teamId: string; appliedVersion: number } | null): Promise<LocalWorkspaceView>;
+    /** 적용한 팀 설정 버전·필요한 서비스 체크를 이 PC에 저장한다. */
+    setTeamProgress(id: string, patch: { appliedVersion?: number; serviceId?: string; done?: boolean }): Promise<LocalWorkspaceView>;
   };
 
   readonly browser: {
@@ -316,7 +414,8 @@ export interface CadoraBridge {
     /** 내가 속한 팀 목록. */
     teams(): Promise<TeamSummary[]>;
     /** 팀을 만든다. 만든 사람이 팀장(LEADER)이다. */
-    createTeam(name: string, type: TeamType): Promise<TeamSummary>;
+    /** config를 주면 팀 설정 1버전도 함께 만든다(§1.3). */
+    createTeam(name: string, type: TeamType, config?: TeamConfig | null): Promise<TeamSummary>;
     members(teamId: string): Promise<TeamMembers>;
     /** 팀장: 아직 쓰지 않은 초대 목록. */
     invites(teamId: string): Promise<TeamPendingInvite[]>;
@@ -334,6 +433,27 @@ export interface CadoraBridge {
     removeMember(teamId: string, userId: string): Promise<void>;
     /** 팀장: 팀을 지운다(팀원 모두 빠진다). */
     deleteTeam(teamId: string): Promise<void>;
+
+    // 팀 설정(공유 층 §1.4)과 준비 단계(§1.6)
+    teamInfo(teamId: string): Promise<TeamSummary>;
+    /** 최신 팀 설정. 아직 없으면 null */
+    config(teamId: string): Promise<TeamConfigSnapshot | null>;
+    /** 팀장만. baseVersion이 최신이 아니면 실패한다(다른 곳에서 먼저 바꿈). */
+    saveConfig(teamId: string, baseVersion: number, config: TeamConfig, summary: string): Promise<{ version: number }>;
+    reportSync(teamId: string, appliedVersion: number, onboarding: TeamOnboarding): Promise<void>;
+    /** 팀 설정의 저장소를 parentDir(없으면 기본 위치) 아래에 받는다(git clone). 주소는 main이 팀 서버에서 다시 읽는다. */
+    cloneRepo(teamId: string, parentDir: string | null): Promise<{ path: string }>;
+    cancelClone(): Promise<void>;
+    /** 팀 AI 규칙을 연결된 워크스페이스 폴더에 쓴다. version이 최신 설정과 다르면 쓰지 않는다. 이미 있으면 overwrite일 때만 바꾼다. */
+    writeAiRules(wsId: string, version: number, overwrite: boolean): Promise<{ status: 'written' | 'exists' }>;
+  };
+
+  /** 캘린더(FR-20). 이 PC에만 저장한다. */
+  readonly calendar: {
+    list(): Promise<CalendarItem[]>;
+    add(input: CalendarInput): Promise<CalendarItem>;
+    update(id: string, patch: CalendarPatch): Promise<CalendarItem>;
+    remove(id: string): Promise<void>;
   };
 
   on<E extends CadoraEventName>(event: E, cb: (payload: CadoraEvents[E]) => void): () => void;

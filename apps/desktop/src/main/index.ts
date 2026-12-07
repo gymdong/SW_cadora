@@ -19,6 +19,8 @@ import { fixPathFromLoginShell } from './shell-path';
 import { TerminalManager } from './terminals';
 import { ProjectWatcher } from './watcher';
 import { WorkspaceManager } from './workspaces';
+import { RepoCloner } from './team-setup';
+import { CalendarStore } from './calendar';
 
 // Windows: 앱이 띄우는 프로그램(where.exe·taskkill 등)을 현재 폴더에서 먼저 찾지 않게 한다(실행 파일 바꿔치기 방지).
 // 무엇이든 띄우기 전에 정한다. 에이전트 환경에는 agents.ts가 따로 넣는다.
@@ -146,6 +148,8 @@ void app.whenReady().then(async () => {
   setEventTarget(win.webContents);
 
   const workspaces = new WorkspaceManager();
+  const repoCloner = new RepoCloner();
+  cloner = repoCloner;
   const profileRoot = join(app.getPath('userData'), 'browser-profiles');
   // 지난번에 지운 워크스페이스의 세션·프로필 폴더 중 잠겨서 남은 것을 지운다(그 세션은 아직 아무도 열지 않았다).
   void removeLeftoverBrowserData(app.getPath('userData'), profileRoot, (id) => workspaces.has(id));
@@ -233,6 +237,8 @@ void app.whenReady().then(async () => {
     auth,
     backend,
     team: new TeamService(auth, () => backend.server().state === 'remote'),
+    cloner: repoCloner,
+    calendar: new CalendarStore(join(app.getPath('userData'), 'calendar.json'), (id) => workspaces.has(id)),
     apps: new AppLauncher(),
     profileRoot,
     isAppUrl: (url) => isAppSenderUrl(url, devServerUrl, rendererFileUrl),
@@ -260,7 +266,9 @@ void app.whenReady().then(async () => {
 });
 
 // 끄기 전에 터미널·에이전트 프로세스 트리를 정리하고 감시·hook 수신을 멈춘다.
+let cloner: RepoCloner | null = null;
 app.on('before-quit', (event) => {
+  cloner?.cancel(); // 받는 중인 저장소가 있으면 git을 끝낸다(남은 폴더는 RepoCloner가 지운다)
   if (quitting || !cleanup) return;
   event.preventDefault();
   quitting = true;

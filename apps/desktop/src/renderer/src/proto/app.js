@@ -13,7 +13,9 @@
   const U = S.USERS;
   // ── 실제 기능 연결(데모 브랜치): Electron에서 열면 window.CadoraReal이 있다. 브라우저로 열면 null → 원래 프로토타입 그대로.
   const R = window.CadoraReal && window.CadoraReal.available ? window.CadoraReal : null;
-  let realSel = null;   // 보고 있는 실제 워크스페이스 id (null이면 시뮬레이션 워크스페이스)
+  let realSel = null;
+  let realTeamSetup = null;   // 이 PC에 아직 없는 팀 워크스페이스를 준비하는 화면(팀 id)
+  let realCalMonth = null;    // 캘린더에서 보고 있는 달(YYYY-MM, null이면 이번 달)   // 보고 있는 실제 워크스페이스 id (null이면 시뮬레이션 워크스페이스)
   let webFocus = false; // "웹페이지만 보기": 실제 워크스페이스의 브라우저가 창 전체를 쓴다(F11 · Esc로 돌아가기)
   // 한글 등 IME 조합 중에는 다시 그리지 않는다(입력 칸이 새로 만들어지면 조합 중인 글자가 사라지거나 두 번 들어간다).
   let composing = false, renderDeferred = false;
@@ -684,7 +686,10 @@
   const herdrOn = () => ((R.state.info || {}).agentRuntime === 'herdr');
   const realStatus = w => (realSel === w.id && ui.view === 'home' && w.state !== 'sleep' ? 'active' : w.state);
   function realMeta(w) {
-    const parts = [REAL_STATE[realStatus(w)] || w.state, w.type];
+    const t = w.team ? teamOfWs(w) : null;
+    const parts = [REAL_STATE[realStatus(w)] || w.state, w.team ? (t ? roleLabel(t.myRole) : '팀') : w.type];
+    if (w.team && t && t.configVersion > w.team.appliedVersion) parts.push(`새 설정 v${t.configVersion}`);
+    if (teamGone(w)) parts.push('팀에서 빠짐');
     const runs = (R.state.agents[w.id] || []).filter(r => !runEnded(r)).length;
     if (runs) parts.push(`에이전트 ${runs}`);
     return parts.join(' · ');
@@ -786,7 +791,7 @@
     const nav = REAL_VIEWS.map(([id, label, icon]) => `<button class="nav ${ui.view === id ? 'on' : ''}" data-act="real-view" data-v="${id}"><span class="ic">${ico(icon)}</span>${label}</button>`).join('');
     return `<div class="win ${focusOn() ? 'web-focus' : ''}" data-real-shell>
       <header class="top"><span class="brand">CADORA</span><div></div>
-        <div class="top-r">${me ? `<span class="top-user">${esc(me.displayName)}</span>` : '<button class="btn sm" data-act="real-login-from-app">로그인</button>'}</div></header>
+        <div class="top-r"><button class="btn sm rplan-btn" data-act="real-plans-open" title="개인 · 팀 · 비즈니스 요금제">요금제</button>${me ? `<span class="top-user">${esc(me.displayName)}</span>` : '<button class="btn sm" data-act="real-login-from-app">로그인</button>'}</div></header>
       <div class="body"><nav class="rail">${nav}
         <button class="me" data-act="menu" data-m="real-account" title="계정">${realAvatar(me, 34)}</button>
         <div class="me-label">${me ? esc(me.displayName) : '로그인 안 함'}</div></nav>
@@ -860,9 +865,9 @@
   function queueTeamLoad() {
     if (teamLoadQueued) return;
     teamLoadQueued = true;
-    setTimeout(() => { teamLoadQueued = false; if (teamServerOn() && ui.view === 'team' && R.state.teams.list === null && !R.state.teams.loading) R.loadTeams(); }, 0);
+    setTimeout(() => { teamLoadQueued = false; if (teamServerOn() && R.state.teams.list === null && !R.state.teams.loading) R.loadTeams(); }, 0);
   }
-  const teamEntryButtons = on => `<div class="rempty-actions"><button class="btn primary" data-act="real-team-create-open" ${on ? '' : 'disabled'}>${ico('plus', 15)}팀 만들기</button><button class="btn" data-act="real-team-join-open" ${on ? '' : 'disabled'}>초대 코드로 참여</button></div>`;
+  const teamEntryButtons = on => `<div class="rempty-actions"><button class="btn primary" data-act="real-teamws-create-open" ${on ? '' : 'disabled'}>${ico('plus', 15)}팀 워크스페이스 만들기</button><button class="btn" data-act="real-team-join-open" ${on ? '' : 'disabled'}>초대 코드로 참여</button></div>`;
   function realTeamPane() {
     const me = realMe();
     if (!me) return realEmptyPane('팀', ['팀 기능은 로그인하면 쓸 수 있어요.'], '<button class="btn primary" data-act="real-login-from-app">로그인 · 회원가입</button>');
@@ -886,11 +891,13 @@
     const busy = T.loading || !!T.detailLoading[t.id];
     // 팀장이 혼자면 나갈 수 없다(서버도 막는다). 팀원 목록을 읽기 전에는 판단하지 않고 막아 둔다.
     const lastLeader = leader && !(M && M.visible && M.members.filter(x => x.role === 'LEADER').length > 1);
+    queueConfig(t.id);
+    const CT = R.teamConfig(t.id), snapT = CT && CT.snap;
     const head = `<div class="h-head">
       <div class="grow"><h1>${esc(t.name)} <span class="tagk">${esc(teamTypeLabel(t.type))}</span></h1>
         <div class="chips"><span class="chip ok"><i></i>내 역할: ${roleLabel(t.myRole)}</span>${M && M.visible ? `<span class="chip">팀원 ${M.members.length}명</span>` : ''}</div></div>
       <div class="acts">
-        ${leader ? `<button class="btn primary" data-act="real-team-invite-open">${ico('plus', 15)}초대 만들기</button>` : ''}
+        ${leader ? `<button class="btn primary" data-act="real-team-invite-open">${ico('plus', 15)}초대 만들기</button><button class="btn" data-act="real-team-config-open">팀 설정 편집</button>` : ''}
         <button class="btn" data-act="real-team-refresh" ${busy ? 'disabled' : ''} title="팀 서버에서 다시 읽어요">새로 고침</button>
         <button class="btn" data-act="real-team-leave-open" ${lastLeader ? 'disabled title="팀의 마지막 팀장은 나갈 수 없어요. 팀을 없애려면 팀 삭제를 쓰세요."' : ''}>나가기</button>
         ${leader ? '<button class="btn" data-act="real-team-delete-open">팀 삭제</button>' : ''}</div></div>`;
@@ -898,7 +905,7 @@
     if (!M) members = `<div class="rnote">${busy ? '<span class="ld-dot"></span>불러오는 중이에요…' : '팀원 목록을 읽지 못했어요. 새로 고침을 눌러 주세요.'}</div>`;
     else if (!M.visible) members = '<div class="rnote">보기 전용으로 참여해서 팀원 목록은 볼 수 없어요. 팀장과 팀원만 볼 수 있어요.</div>';
     else {
-      members = M.members.map(x => `<div class="rmem">${realAvatar({ displayName: x.displayName }, 30)}<span class="grow ellip"><b>${esc(x.displayName)}</b>${x.isMe ? '<span class="rme">나</span>' : ''}</span>
+      members = M.members.map(x => `<div class="rmem">${realAvatar({ displayName: x.displayName }, 30)}<span class="grow ellip"><b>${esc(x.displayName)}</b>${x.isMe ? '<span class="rme">나</span>' : ''}${onboardingLabel(x.onboarding)}</span>${syncLabel(x, t.configVersion)}
         <span class="rrole ${x.role === 'LEADER' ? 'lead' : x.role === 'VIEWER' ? 'view' : ''}">${roleLabel(x.role)}</span>${leader && !x.isMe ? `<button class="btn sm" data-act="real-team-kick-open" data-uid="${esc(x.userId)}">내보내기</button>` : ''}</div>`).join('');
     }
     const invites = leader ? `<section class="rsec"><h2>아직 쓰지 않은 초대<span>${inv.length}</span></h2>${inv.length
@@ -906,8 +913,9 @@
       : '<div class="rnote">없어요. 초대 코드는 만들 때 한 번만 보여요. 잃어버렸으면 회수하고 새로 만드세요.</div>'}</section>` : '';
     return `<div class="home rteam" data-real-page="team">${head}
       ${T.error ? `<div class="merr">${esc(T.error)}</div>` : ''}
-      <section class="rsec"><h2>팀원</h2>${members}</section>${invites}
-      <div class="rnote">이 화면은 팀 화면을 열 때와 새로 고침을 누를 때 팀 서버에서 다시 읽어요. 팀원의 AI 작업 · 바뀐 파일 · 충돌 경고 공유는 준비 중이에요.</div></div>`;
+      <section class="rsec"><h2>팀원</h2>${members}</section>${realTeamLocalHTML(t)}
+      <section class="rsec"><h2>팀 설정 ${snapT ? `<span>v${snapT.version}</span>` : ''}</h2>${CT && CT.error ? `<div class="merr">${esc(CT.error)}</div>` : ''}${teamConfigHTML(snapT)}${leader ? '<div class="racts"><button class="btn sm" data-act="real-team-config-open">팀 설정 편집</button></div>' : ''}</section>${invites}
+      <div class="rnote">팀 목록 · 설정 버전은 1분마다, 팀원 목록은 이 화면을 열 때와 새로 고침 때 다시 읽어요. 팀원의 실시간 AI 작업 · 바뀐 파일 · 충돌 경고는 팀 서버에 이벤트 동기화가 올라가면 켜져요.</div></div>`;
   }
   function realTeamSide() {
     const on = teamServerOn(), T = R.state.teams;
@@ -916,9 +924,203 @@
     const items = list.map(t => `<button class="s-item ${sel && sel.id === t.id ? 'on' : ''}" data-act="real-team-sel" data-id="${esc(t.id)}"><span class="grow ellip">${esc(t.name)}</span><span class="rrole-s">${roleLabel(t.myRole)}</span></button>`).join('');
     const empty = !on ? '팀 서버에 로그인하면 보여요.' : T.list === null ? (T.error ? '불러오지 못했어요.' : '불러오는 중…') : '아직 없어요.';
     return `${realSideHead('팀')}<div class="s-sec">내 팀</div>${items || `<div class="rnote" style="padding:2px 18px 6px;color:var(--side-mute)">${empty}</div>`}
-      <button class="s-add" data-act="real-team-create-open" ${on ? '' : 'disabled'}>${ico('plus', 15)}팀 만들기</button>
+      <button class="s-add" data-act="real-teamws-create-open" ${on ? '' : 'disabled'}>${ico('plus', 15)}팀 워크스페이스 만들기</button>
       <button class="s-add" data-act="real-team-join-open" ${on ? '' : 'disabled'}>초대 코드로 참여</button>`;
   }
+  // ───────────── 팀 워크스페이스(팀 서버의 팀 + 이 PC 폴더) ─────────────
+  // 팀과는 설정(저장소 · 고정 탭 · 스크립트 · AI 규칙)과 준비 상태만 주고받는다. 폴더 경로 · 탭 · 터미널은 이 PC에만 있다.
+  // 팀장이 정한 값(주소 · 명령 · 규칙)은 다른 사람이 쓴 글이라 모두 esc()로 그리고, 명령 · 규칙은 보여 주고 확인을 받은 뒤에만 쓴다.
+  const SEP = /Win/i.test(navigator.platform || '') ? '\\' : '/';
+  const AI_FILES = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', '.cursorrules', '.github/copilot-instructions.md'];
+  const teamById = id => (R.state.teams.list || []).find(t => t.id === id) || null;
+  const teamOfWs = w => (w && w.team ? teamById(w.team.id) : null);
+  const teamGone = w => !!(w && w.team && teamServerOn() && R.state.teams.list && !teamById(w.team.id));
+  const cfgQueued = {};
+  function queueConfig(teamId) {
+    if (!teamServerOn() || cfgQueued[teamId]) return;
+    const C = R.teamConfig(teamId);
+    if (C && (C.loaded || C.loading)) return;
+    cfgQueued[teamId] = true;
+    setTimeout(() => { delete cfgQueued[teamId]; R.loadTeamConfig(teamId); }, 0);
+  }
+  const muted = s => `<span class="rmute">${s}</span>`;
+  /** 팀 설정 한 버전을 짧게 보여 준다(팀 화면 · 준비 화면). */
+  function teamConfigHTML(snap) {
+    if (!snap) return '<div class="rnote">아직 팀 설정이 없어요. 팀장이 저장소 · 고정 탭 · 실행 스크립트 · AI 규칙을 정하면 여기 보여요.</div>';
+    const c = snap.config;
+    const row = (label, html) => `<div class="rcfg"><span class="k">${label}</span><span class="grow">${html}</span></div>`;
+    const pills = (a, key) => (a.length ? a.map(x => `<span class="rpill" title="${esc(x.url || x.command || '')}">${esc(x[key])}</span>`).join('') : muted('없음'));
+    return row('저장소', c.repo ? `<code>${esc(c.repo.url)}</code> · 기준 브랜치 <code>${esc(c.repo.baseBranch)}</code>` : muted('없음'))
+      + row('고정 탭', pills(c.pinnedTabs, 'title')) + row('자료', pills(c.materials, 'title')) + row('필요한 서비스', pills(c.services, 'name'))
+      + (snap.viewerOnly ? row('그 밖', muted('보기 전용은 실행 스크립트 · AI 규칙을 받지 않아요.'))
+        : row('실행 스크립트', pills(c.scripts, 'name')) + row('AI 규칙', c.aiRules ? `<code>${esc(c.aiRules.path)}</code> · ${[...c.aiRules.content].length}자` : muted('없음')));
+  }
+  const syncLabel = (m, latest) => {
+    if (!latest) return '';
+    if (m.appliedVersion >= latest) return `<span class="rsync ok">설정 v${m.appliedVersion} 반영</span>`;
+    if (!m.appliedVersion) return '<span class="rsync wait">아직 준비 전</span>';
+    return `<span class="rsync wait">v${m.appliedVersion} 사용 중 · v${latest} 대기</span>`;
+  };
+  function onboardingLabel(o) {
+    if (!o) return '';
+    const parts = [];
+    const clone = o.steps.find(s => s.id === 'clone');
+    if (clone) parts.push(clone.status === 'done' ? '저장소 받음' : '폴더 직접 연결');
+    if (o.services.length) parts.push(`서비스 ${o.services.filter(s => s.done).length}/${o.services.length}`);
+    return parts.length ? ` ${muted(esc(parts.join(' · ')))}` : '';
+  }
+  function realTeamLocalHTML(t) {
+    const w = R.linkedWs(t.id);
+    return `<section class="rsec"><h2>이 PC의 팀 워크스페이스</h2>${w
+      ? `<div class="rinv"><span class="wsq" style="background:${realColor(w)}">${esc(realShort(w))}</span><span class="grow"><b>${esc(w.name)}</b> · ${w.team.appliedVersion ? `설정 v${w.team.appliedVersion} 적용` : '설정 적용 전'}</span><button class="btn sm primary" data-act="real-ws" data-id="${esc(w.id)}">열기</button></div>`
+      : `<div class="rinv"><span class="grow">아직 이 PC에 없어요. 저장소를 받거나 폴더를 골라 준비하세요.</span><button class="btn sm primary" data-act="real-teamws-setup" data-id="${esc(t.id)}">이 PC에 준비하기</button></div>`}</section>`;
+  }
+  /** 이 PC에 아직 없는 팀 워크스페이스 준비 화면(초대를 받은 팀원 · 다른 PC에서 만든 팀). */
+  function realTeamSetupPane() {
+    const t = teamById(realTeamSetup);
+    if (!t) return realEmptyPane('팀 워크스페이스', [R.state.teams.list ? '팀을 찾지 못했어요. 팀에서 빠졌거나 팀이 지워졌을 수 있어요.' : '<span class="ld-dot"></span>팀 목록을 읽는 중이에요…'], '<div class="rempty-actions"><button class="btn" data-act="real-team-refresh">팀 목록 새로 고침</button></div>');
+    const linked = R.linkedWs(t.id);
+    if (linked) return realEmptyPane(esc(t.name), ['이 팀 워크스페이스는 이미 이 PC에 있어요.'], `<div class="rempty-actions"><button class="btn primary" data-act="real-ws" data-id="${esc(linked.id)}">열기</button></div>`);
+    queueConfig(t.id);
+    const C = R.teamConfig(t.id), snap = C && C.snap, repo = snap && snap.config.repo;
+    const cloneable = !!repo && /^https:\/\/[A-Za-z0-9]/i.test(repo.url);
+    const busy = R.state.cloning === t.id;
+    const personal = R.state.workspaces.filter(w => !w.team);
+    const choice = (title, body, btns) => `<div class="rchoice"><b>${title}</b><span>${body}</span><div class="acts">${btns}</div></div>`;
+    const dis = busy ? 'disabled' : '';
+    return `<div class="home rsetup" data-real-page="team-setup">
+      <div class="h-head"><div class="grow"><h1>${esc(t.name)} <span class="tagk team">팀 워크스페이스 · ${esc(teamTypeLabel(t.type))}</span></h1>
+        <div class="chips"><span class="chip">내 역할: ${roleLabel(t.myRole)}</span><span class="chip">${snap ? `팀 설정 v${snap.version}` : C && C.loading ? '팀 설정 읽는 중…' : '팀 설정 없음'}</span></div></div></div>
+      <div class="rnote">이 팀 워크스페이스를 이 PC에 준비해요. 폴더 · 브라우저 세션 · 터미널은 이 PC에만 생기고, 팀과는 설정과 준비 상태만 주고받아요.</div>
+      <section class="rsec"><h2>1. 폴더 준비</h2><div class="rchoices">
+        ${repo ? choice('팀 저장소 받기', cloneable ? `<code>${esc(repo.url)}</code>의 ${esc(repo.baseBranch)} 브랜치를 git clone으로 받아요. 받기 전에 명령을 보여 줘요.` : `https 주소만 바로 받을 수 있어요(<code>${esc(repo.url)}</code>). 직접 받은 뒤 "이미 있는 폴더"를 고르세요.`,
+          busy ? '<button class="btn" disabled><span class="ld-dot"></span>받는 중…</button><button class="btn sm" data-act="real-setup-cancel">멈추기</button>' : `<button class="btn primary" data-act="real-setup-clone-open" ${cloneable ? '' : 'disabled'}>저장소 받기</button>`) : ''}
+        ${choice('이미 있는 폴더', '저장소를 이미 받아 뒀다면 그 폴더를 고르세요.', `<button class="btn ${repo ? '' : 'primary'}" data-act="real-setup-folder" ${dis}>폴더 고르기…</button>`)}
+        ${choice('새 빈 폴더', `문서${SEP}Cadora 아래에 새 폴더를 만들어요.`, `<button class="btn" data-act="real-setup-new" ${dis}>새 폴더로 시작</button>`)}
+        ${personal.length ? choice('내 워크스페이스를 팀으로', '이미 만든 개인 워크스페이스를 이 팀 워크스페이스로 바꿔요(폴더 · 탭은 그대로).', personal.slice(0, 6).map(w => `<button class="btn sm" data-act="real-setup-link" data-id="${esc(w.id)}" ${dis}>${esc(w.name)}</button>`).join('')) : ''}
+      </div></section>
+      <section class="rsec"><h2>2. 팀 설정 미리 보기</h2>${C && C.error ? `<div class="merr">${esc(C.error)}</div>` : ''}${teamConfigHTML(snap)}</section>
+      <div class="rnote">준비하면 팀 고정 탭이 이 워크스페이스 브라우저에 열리고, 팀장 화면에 "설정 반영"이 보여요. 실행 스크립트와 AI 규칙은 내용을 확인한 뒤 직접 실행 · 적용해요.</div></div>`;
+  }
+  /** 팀 워크스페이스 오른쪽 카드의 팀 칸: 새 설정 · 실행 스크립트 · 고정 탭 · 자료 · 필요한 서비스 · AI 규칙. */
+  function realTeamCardHTML(w) {
+    if (teamGone(w)) return '<div class="hc-sec">팀</div><div class="rnote">이 팀에서 빠졌거나 팀이 지워졌어요. 폴더 · 탭 · 터미널은 그대로예요.</div><div class="racts"><button class="btn sm" data-act="real-teamws-unlink">개인 워크스페이스로 바꾸기</button></div>';
+    if (!teamServerOn()) return '<div class="hc-sec">팀</div><div class="rnote">팀 서버에 로그인하면 팀 설정을 받아요.</div>';
+    queueConfig(w.team.id);
+    const t = teamOfWs(w), C = R.teamConfig(w.team.id), snap = C && C.snap;
+    const applied = w.team.appliedVersion, latest = Math.max(t ? t.configVersion : 0, snap ? snap.version : 0);
+    const head = `<div class="hc-sec">팀${t ? ` · ${roleLabel(t.myRole)}` : ''} <span class="rnote">${applied ? `설정 v${applied} 적용` : '설정 적용 전'}</span></div>`
+      + (latest > applied ? `<div class="rbanner"><span>${applied ? '새 팀 설정' : '팀 설정'} v${latest}이 있어요</span><button class="btn sm primary" data-act="real-team-apply">적용</button></div>` : '');
+    const teamBtn = `<div class="racts"><button class="btn sm" data-act="real-team-open" data-id="${esc(w.team.id)}">팀 화면 (팀원 · 초대${t && t.myRole === 'LEADER' ? ' · 설정 편집' : ''})</button></div>`;
+    if (!snap) return `${head}<div class="rnote">${C && C.loading ? '팀 설정을 읽는 중…' : C && C.error ? esc(C.error) : '팀 설정이 아직 없어요.'}</div>${teamBtn}`;
+    const c = snap.config;
+    const links = (a, icon) => a.map(x => `<button class="rlinkrow" data-act="real-team-link" data-url="${esc(x.url)}" title="${esc(x.url)} — 이 워크스페이스 브라우저로 열어요">${ico(icon, 13)}<span class="grow ellip">${esc(x.title)}</span></button>`).join('');
+    const svcDone = c.services.filter(s => w.team.services[s.id]).length;
+    return head
+      + (c.scripts.length ? `<div class="rsub">실행 스크립트 <span class="rnote">누르면 명령을 보여 주고 확인을 받아요</span></div>${c.scripts.map(s => `<button class="rlinkrow" data-act="real-script-open" data-id="${esc(s.id)}" title="${esc(s.command)}">▶<span class="grow ellip">${esc(s.name)}</span><code class="ellip">${esc(s.command)}</code></button>`).join('')}` : '')
+      + (c.pinnedTabs.length + c.materials.length ? `<div class="rsub">고정 탭 · 자료</div>${links(c.pinnedTabs, 'lock')}${links(c.materials, 'dl')}` : '')
+      + (c.services.length ? `<div class="rsub">필요한 서비스 <span class="rnote">${svcDone}/${c.services.length} 준비</span></div>${c.services.map(s => { const done = !!w.team.services[s.id]; return `<div class="rsvc ${done ? 'done' : ''}"><button class="rchk" data-act="real-svc" data-id="${esc(s.id)}" aria-pressed="${done}" title="준비했으면 체크">${done ? '✓' : ''}</button><span class="grow ellip">${esc(s.name)}</span><button class="btn sm" data-act="real-team-link" data-url="${esc(s.url)}">열기</button></div>`; }).join('')}` : '')
+      + (c.aiRules ? `<div class="rsub">AI 규칙</div><button class="rlinkrow" data-act="real-airules-open">${ico('code', 13)}<span class="grow ellip">${esc(c.aiRules.path)} 보기 · 폴더에 쓰기</span></button>` : '')
+      + teamBtn;
+  }
+  /** 팀 설정 편집기의 "이름 | 값" 줄을 항목으로 바꾼다. 이름이 같은 예전 항목의 id를 이어 쓴다(체크 상태 유지). */
+  function parseRows(text, label, prev, nameKey, prefix, what) {
+    const out = [], ids = new Set();
+    const rows = String(text || '').split('\n').map(s => s.trim()).filter(Boolean);
+    if (rows.length > 30) return { err: `${label}은 30개까지 넣을 수 있어요.` };
+    for (let i = 0; i < rows.length; i++) {
+      const at = rows[i].indexOf('|');
+      const name = at < 0 ? '' : rows[i].slice(0, at).trim(), val = at < 0 ? '' : rows[i].slice(at + 1).trim();
+      if (!name || !val) return { err: `${label} ${i + 1}번째 줄: "이름 | ${what}" 모양으로 써 주세요.` };
+      const old = (prev || []).find(x => x[nameKey] === name && !ids.has(x.id) && /^[A-Za-z0-9_-]{1,40}$/.test(x.id));
+      let id = old ? old.id : `${prefix}${Date.now().toString(36)}${i}`;
+      while (ids.has(id)) id += 'x';
+      ids.add(id);
+      out.push({ id, name, val });
+    }
+    return { rows: out };
+  }
+  const webUrl = v => (/^[a-z][a-z0-9+.-]*:/i.test(v) ? v : `https://${v}`);
+  function buildTeamConfig(m) {
+    const prev = m.prev;
+    const tabs = parseRows(m.tabs, '고정 탭', prev && prev.pinnedTabs, 'title', 't', '주소'); if (tabs.err) return tabs;
+    const mats = parseRows(m.mats, '자료', prev && prev.materials, 'title', 'm', '주소'); if (mats.err) return mats;
+    const svcs = parseRows(m.svcs, '필요한 서비스', prev && prev.services, 'name', 's', '주소'); if (svcs.err) return svcs;
+    const scr = parseRows(m.scripts, '실행 스크립트', prev && prev.scripts, 'name', 'r', '명령'); if (scr.err) return scr;
+    const repo = String(m.repo || '').trim(), rules = String(m.rules || '');
+    return { config: {
+      repo: repo ? { url: repo, baseBranch: String(m.branch || '').trim() || 'main' } : null,
+      scripts: scr.rows.map(x => ({ id: x.id, name: x.name, command: x.val, autoStart: false, requiresApproval: true })),
+      pinnedTabs: tabs.rows.map(x => ({ id: x.id, title: x.name, url: webUrl(x.val) })),
+      materials: mats.rows.map(x => ({ id: x.id, title: x.name, url: webUrl(x.val) })),
+      services: svcs.rows.map(x => ({ id: x.id, name: x.name, url: webUrl(x.val) })),
+      aiRules: rules.trim() ? { path: AI_FILES.includes(m.rulesPath) ? m.rulesPath : 'CLAUDE.md', content: rules } : null,
+      secrets: prev ? prev.secrets : [],
+      watch: prev ? prev.watch : { extraIgnore: [] },
+    } };
+  }
+  function openTeamWs(w, msg) {
+    realTeamSetup = null; realSel = w.id; ui.view = 'home'; ui.modal = null;
+    toast(`${esc(msg)} — ${esc(w.name)}`);
+    R.select(w.id).then(() => later(50, () => R.focusTerminal(w.id)));
+    render();
+  }
+  const connectTeam = (teamId, mode, folder) => R.connectTeam(teamId, mode, folder).then(r => {
+    if (r.ok) openTeamWs(r.value, mode === 'new' ? '새 폴더로 팀 워크스페이스를 준비했어요' : '폴더를 팀 워크스페이스로 연결했어요');
+    else toast(esc(r.error));
+  });
+
+  // ───────────── 캘린더 (FR-20 · 이 PC에만 저장) ─────────────
+  const ymd = d => `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+  const ddayLabel = s => {
+    const [y, mo, da] = s.split('-').map(Number), now = new Date();
+    const n = Math.round((new Date(y, mo - 1, da) - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5);
+    return n === 0 ? 'D-day' : n > 0 ? `D-${n}` : `D+${-n}`;
+  };
+  let calQueued = false;
+  function queueCal() { if (calQueued || R.state.calendar) return; calQueued = true; setTimeout(() => { calQueued = false; R.loadCalendar(); }, 0); }
+  const calWs = c => (c.wsId ? realWs(c.wsId) : null);
+  const calColor = c => { const w = calWs(c); return w ? realColor(w) : '#64748b'; };
+  const calWsName = c => { const w = calWs(c); return w ? w.name : '내 일정'; };
+  function realCalSide() {
+    queueCal();
+    const items = R.state.calendar || [], today = ymd(new Date());
+    const upcoming = items.filter(c => c.kind === 'deadline' && !c.done && c.date >= today).slice(0, 8);
+    return `${realSideHead('캘린더')}<button class="s-add" data-act="real-cal-add-open" data-date="${today}">${ico('plus', 15)}일정 · 마감 추가</button>
+      <div class="s-sec">다가오는 마감</div>${upcoming.map(c => `<button class="s-item" data-act="real-cal-open" data-id="${esc(c.id)}"><i class="rdot" style="background:${calColor(c)}"></i><span class="grow ellip">${esc(c.title)}</span><span class="rdday">${ddayLabel(c.date)}</span></button>`).join('') || '<div class="rnote" style="padding:2px 18px 6px;color:var(--side-mute)">없어요.</div>'}
+      <div class="s-sec">워크스페이스 색</div>${R.state.workspaces.map(w => `<div class="rcal-ws"><i style="background:${realColor(w)}"></i><span class="grow ellip">${esc(w.name)}</span><span>${w.team ? '팀' : '개인'}</span></div>`).join('')}<div class="rcal-ws"><i style="background:#64748b"></i><span class="grow">내 일정</span></div>`;
+  }
+  function realCalPane() {
+    queueCal();
+    const items = R.state.calendar || [], today = ymd(new Date());
+    const [y, mo] = (realCalMonth || today.slice(0, 7)).split('-').map(Number);
+    const first = new Date(y, mo - 1, 1), byDate = {};
+    for (const c of items) (byDate[c.date] = byDate[c.date] || []).push(c);
+    let cells = '';
+    for (let i = 0; i < 42; i++) {
+      const d = new Date(y, mo - 1, 1 - first.getDay() + i), key = ymd(d), list = byDate[key] || [];
+      cells += `<div class="rcal-day ${d.getMonth() !== mo - 1 ? 'out' : ''} ${key === today ? 'today' : ''}" data-act="real-cal-add-open" data-date="${key}" title="${key} — 눌러서 추가"><span class="n">${d.getDate()}</span>${list.slice(0, 3).map(c => `<button class="rcal-ev ${c.kind} ${c.done ? 'done' : ''}" data-act="real-cal-open" data-id="${esc(c.id)}" style="--c:${calColor(c)}">${c.time ? `<b>${esc(c.time)}</b> ` : ''}${esc(c.title)}</button>`).join('')}${list.length > 3 ? `<span class="more">+${list.length - 3}</span>` : ''}</div>`;
+    }
+    const todays = byDate[today] || [];
+    return `<div class="home rcal" data-real-page="cal">
+      <div class="h-head"><div class="grow"><h1>${y}년 ${mo}월 <span class="rtag real">이 PC에 저장</span></h1><div class="chips"><span class="chip">일정 ${items.length}개</span></div></div>
+        <div class="acts"><button class="btn sm" data-act="real-cal-move" data-d="-1" aria-label="이전 달">${ico('left', 13)}</button><button class="btn sm" data-act="real-cal-move" data-d="0">오늘</button><button class="btn sm" data-act="real-cal-move" data-d="1" aria-label="다음 달">${ico('right', 13)}</button>
+          <button class="btn primary" data-act="real-cal-add-open" data-date="${today}">${ico('plus', 15)}추가</button></div></div>
+      <section class="rsec"><h2>오늘 <span>${todays.length}</span></h2>${todays.map(c => `<button class="rcal-row" data-act="real-cal-open" data-id="${esc(c.id)}"><i style="background:${calColor(c)}"></i><b>${c.time ? esc(c.time) : '하루 종일'}</b><span class="grow ellip">${esc(c.title)} · ${esc(calWsName(c))}</span>${c.kind === 'deadline' ? `<span class="rdday">${ddayLabel(c.date)}</span>` : ''}</button>`).join('') || '<div class="rnote">오늘 일정이 없어요.</div>'}</section>
+      <div class="rcal-grid">${['일', '월', '화', '수', '목', '금', '토'].map(d => `<div class="rcal-dow">${d}</div>`).join('')}${cells}</div>
+      <div class="rnote">마감에는 남은 할 일 체크리스트와 D-day가 붙어요. 일정은 이 PC에만 저장돼요 — 팀 서버에 일정 기능이 생기면 팀 워크스페이스 마감을 팀원과 같이 보게 돼요.</div></div>`;
+  }
+
+  // ───────────── 요금제 (데모: 결제 없음) ─────────────
+  const PLANS = [
+    { id: 'personal', name: '개인', price: '5,900', unit: '월', year: '4,700', who: '혼자 여러 과제 · 프로젝트를 돌리는 학생 · 개발자',
+      feats: ['워크스페이스 무제한 (폴더 · 브라우저 로그인 · 터미널 분리)', 'Claude Code 에이전트 실행 · 상태 보기', '파일 변경 분류 · 민감 파일 제외', '캘린더 · 마감 D-day · 할 일', '다른 팀에 팀원으로 참여'] },
+    { id: 'team', name: '팀', price: '9,900', unit: '1인 · 월', year: '7,900', who: '2~30명 팀플 · 캡스톤 · 공모전 팀', best: true,
+      feats: ['개인 플랜 전부', '팀 워크스페이스 만들기 · 초대 코드', '공유 설정 버전 관리 (저장소 · 고정 탭 · 스크립트 · AI 규칙)', '팀원 준비 현황 (설정 반영 · 저장소 · 서비스)', '팀 AI 작업 현황 · 충돌 경고 (서버 업데이트 후)'] },
+    { id: 'business', name: '비즈니스', price: '19,900', unit: '1인 · 월', year: '15,900', who: '여러 팀 · 과목을 함께 운영하는 학과 · 동아리 · 회사 (10명부터)',
+      feats: ['팀 플랜 전부', '여러 팀 · 과목 한 번에 관리', '공용 비밀값 관리 · 권한별 사용', '설정 · 활동 기록 1년 보관', '관리자 콘솔 · SSO (예정)', '우선 지원 · 도입 교육'] },
+  ];
+
   function realModalLayer() {
     const m = ui.modal;
     if (!m || !String(m.type).startsWith('real-')) return '';
@@ -931,19 +1133,31 @@
     if (me && me.needsSignup) return realSignupHTML();
     let side, pane;
     if (ui.view === 'team') { side = realTeamSide(); pane = realTeamPane(); }
-    else if (ui.view === 'activity') { side = realSideHead('활동'); pane = realEmptyPane('팀 활동', ['팀원이 에이전트를 실행하거나 파일을 바꾸면 여기에 시간순으로 모여요.', '팀에 들어가면 시작돼요.']); }
-    else if (ui.view === 'cal') { side = realSideHead('캘린더'); pane = realEmptyPane('캘린더', ['워크스페이스의 마감과 일정을 모아 보는 기능은 준비 중이에요.']); }
-    else { side = `${realSideHead('작업공간')}${realSideHTML()}`; pane = realSel && realWs(realSel) ? realHomePane() : realWelcomeHTML(); }
+    else if (ui.view === 'activity') { side = realSideHead('활동'); pane = realEmptyPane('팀 활동', ['팀원이 에이전트를 실행하거나 파일을 바꾸면 여기에 시간순으로 모여요.', '지금 팀 서버는 팀 · 초대 · 팀 설정 · 준비 상태까지 지원해요. 실시간 활동 · 충돌 경고는 팀 서버에 이벤트 동기화가 올라가면 켜져요.']); }
+    else if (ui.view === 'cal') { side = realCalSide(); pane = realCalPane(); }
+    else { side = `${realSideHead('작업공간')}${realSideHTML()}`; pane = realTeamSetup ? realTeamSetupPane() : realSel && realWs(realSel) ? realHomePane() : realWelcomeHTML(); }
     return realShellHTML(side, pane) + realAccountMenuHTML() + realModalLayer();
   }
   const realSimBannerHTML = () => '<div class="rsim-banner" data-real-sim>시연 화면이에요 · 가짜 데이터 <button class="btn sm" data-act="real-sim-off">실제 화면으로</button></div>';
 
   function realSideHTML() {
-    const items = R.state.workspaces.map(w => `<button class="s-item tall ${realSel === w.id ? 'on' : ''}" data-act="real-ws" data-id="${esc(w.id)}">
-        <span class="wsq" style="background:${realColor(w)}">${esc(realShort(w))}</span>
-        <span class="grow"><span class="nm">${esc(w.name)}</span><span class="mt"><i style="background:${statusDot(realStatus(w))}"></i>${esc(realMeta(w))}</span></span></button>`).join('');
-    return `<div class="s-sec">이 PC<span class="rtag real">실제</span></div>${items || '<div class="rnote" style="padding:2px 18px 6px;color:var(--side-mute)">아직 없어요. 만들면 폴더 · 브라우저 세션 · 터미널이 따로 생겨요.</div>'}
-      <button class="s-add" data-act="real-create-open">${ico('plus', 15)}새 워크스페이스</button>`;
+    const on = teamServerOn(), T = R.state.teams;
+    if (on && T.list === null && !T.loading && !T.error) queueTeamLoad();
+    const item = w => `<button class="s-item tall ${realSel === w.id && !realTeamSetup ? 'on' : ''}" data-act="real-ws" data-id="${esc(w.id)}">
+        <span class="wsq ${w.team ? 'rteamq' : ''}" style="background:${realColor(w)}">${esc(realShort(w))}</span>
+        <span class="grow"><span class="nm">${esc(w.name)}</span><span class="mt"><i style="background:${statusDot(realStatus(w))}"></i>${esc(realMeta(w))}</span></span></button>`;
+    const personal = R.state.workspaces.filter(w => !w.team), teamWs = R.state.workspaces.filter(w => w.team);
+    const linked = new Set(teamWs.map(w => w.team.id));
+    const pending = on && T.list ? T.list.filter(t => !linked.has(t.id)) : [];
+    const pendingItem = t => `<button class="s-item tall ${realTeamSetup === t.id ? 'on' : ''}" data-act="real-teamws-setup" data-id="${esc(t.id)}">
+        <span class="wsq rteamq rpend">${esc(realShort(t))}</span>
+        <span class="grow"><span class="nm">${esc(t.name)}</span><span class="mt"><i style="background:#f59e0b"></i>이 PC에 준비 필요 · ${roleLabel(t.myRole)}</span></span></button>`;
+    const note = s => `<div class="rnote" style="padding:2px 18px 6px;color:var(--side-mute)">${s}</div>`;
+    return `<div class="s-sec">개인 워크스페이스</div>${personal.map(item).join('') || note('아직 없어요. 만들면 폴더 · 브라우저 세션 · 터미널이 따로 생겨요.')}
+      <button class="s-add" data-act="real-create-open">${ico('plus', 15)}개인 워크스페이스</button>
+      <div class="s-sec">팀 워크스페이스</div>${teamWs.map(item).join('')}${pending.map(pendingItem).join('')}${teamWs.length || pending.length ? '' : note(on ? (T.list === null ? '불러오는 중…' : '팀 워크스페이스를 만들거나 초대 코드로 들어가면 여기 생겨요.') : '팀 서버에 로그인하면 팀 워크스페이스를 만들고 초대할 수 있어요.')}
+      <button class="s-add" data-act="real-teamws-create-open" ${on ? '' : 'disabled'}>${ico('plus', 15)}팀 워크스페이스</button>
+      <button class="s-add" data-act="real-team-join-open" ${on ? '' : 'disabled'}>초대 코드로 참여</button>`;
   }
   const fmtClock = iso => { const d = new Date(iso); return `${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`; };
 
@@ -955,7 +1169,7 @@
     const info = RS.info || {};
     const sleeping = w.state === 'sleep';
     const head = `<div class="h-head">
-      <div class="grow"><h1>${esc(w.name)} <span class="tagk">개인 · ${esc(w.type)}</span><span class="rtag real">이 PC에서 실제로 동작</span></h1>
+      <div class="grow"><h1>${esc(w.name)} ${w.team ? `<span class="tagk team">팀 워크스페이스${teamOfWs(w) ? ` · ${roleLabel(teamOfWs(w).myRole)}` : ''}</span>` : `<span class="tagk">개인 · ${esc(w.type)}</span>`}<span class="rtag real">이 PC에서 실제로 동작</span></h1>
         <div class="chips">
           <button class="chip rfolder" data-act="real-folder" title="탐색기에서 열기 · ${esc(w.localPath)}">${ico('code', 13)}${esc(lastSeg(w.localPath))} 폴더</button>
           <span class="chip" title="이 워크스페이스 전용 브라우저 세션 · ${esc(w.partition)}">${ico('lock', 13)}전용 브라우저 세션</span>
@@ -1027,7 +1241,7 @@
     const runRows = runs.map(r => `<div class="rrun"><span class="st ${esc(r.status)}">${esc(RUN_LABEL[r.status] || r.status)}</span><span class="grow ellip" title="관찰 수준: ${OBSERVE_LABEL[r.observe] || r.observe}">${esc(r.taskTitle)}</span>${!runEnded(r) && r.observe === 'herdr' ? `<button class="btn sm" data-act="real-agent-view" data-id="${esc(r.runId)}" title="Herdr 화면을 터미널 탭으로 열어요. 닫아도 에이전트는 계속 돌아요.">보기</button>` : ''}${!runEnded(r) ? `<button class="btn sm" data-act="real-agent-stop" data-id="${esc(r.runId)}">중지</button>` : ''}</div>`).join('');
     const fileRows = files.map(f => `<div class="rfile"><span class="cat ${f.shared ? 'shared' : ''}">${esc(f.label)}</span><code class="grow" title="${esc(f.relativePath)}">${esc(f.relativePath)}</code><span class="src">${f.source === 'watcher' ? '감시' : 'hook'} · ${esc(fmtClock(f.at))}</span></div>`).join('');
     const envRows = w.env.map(e => `<div class="renv"><code class="grow">${esc(e.name)}=${esc(e.masked)}</code><button class="icon-btn" style="width:22px;height:22px" data-act="real-env-del" data-name="${esc(e.name)}" aria-label="삭제">${ico('x', 12)}</button></div>`).join('');
-    return `<div class="h-card rcard-scroll">
+    return `<div class="h-card rcard-scroll">${w.team ? realTeamCardHTML(w) : ''}
       <div class="hc-sec">에이전트 (Claude Code)</div>${runRows || `<div class="rnote">${!info.claudeAvailable ? 'Claude Code를 찾지 못했어요.' : herdrOn() ? '▶ Claude Code를 Herdr 안에서 이 폴더로 실행해요. Cadora를 닫아도 계속 돌아요.' : '▶ Claude Code로 이 폴더에서 실행해요. 상태는 hook으로 받아요.'}</div>`}
       <div class="hc-sec">파일 변경 <span class="rnote">상대경로 · 분류만 · .env · 키는 제외</span></div>${fileRows || '<div class="rnote">폴더의 파일을 바꾸면 여기 보여요.</div>'}
       <div class="hc-sec">받은 파일</div>${dls.map(d => `<div class="dl-row">${ico('dl', 13)}<span class="grow ellip" title="${esc(d.savedTo)}">${esc(d.fileName)}</span></div>`).join('') || '<div class="rnote">이 워크스페이스 브라우저에서 받은 파일은 자료 폴더로 가요.</div>'}
@@ -1069,6 +1283,85 @@
       return `<h2>워크스페이스 삭제</h2>
         <div class="sub">${esc(w ? w.name : '')}의 브라우저 로그인 · 탭 · 터미널을 정리해요. 폴더와 받은 파일은 지우지 않아요.</div>
         <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn danger" data-act="real-remove">삭제</button></div>`;
+    }
+    if (m.type === 'real-plans') {
+      return `<h2>Cadora 요금제</h2><div class="sub">부가세 포함 · 연간 결제하면 약 20% 싸져요. 지금은 데모라 모든 기능을 무료로 써요.</div>
+        <div class="rplans">${PLANS.map(p => `<div class="rplan ${p.best ? 'best' : ''}">${p.best ? '<span class="rbest">추천</span>' : ''}<b class="nm">${p.name}</b><div class="pr">₩${p.price}<span>/${p.unit}</span></div><div class="yr">연간 결제 시 월 ₩${p.year}</div><div class="who">${p.who}</div><ul>${p.feats.map(f => `<li>${esc(f)}</li>`).join('')}</ul><button class="btn ${p.best ? 'primary' : ''}" data-act="real-plan-pick" data-p="${p.id}">${p.name} 플랜 선택</button></div>`).join('')}</div>
+        <div class="rnote" style="margin-top:10px">데모 빌드에서는 결제하지 않아요. 플랜을 골라도 요금이 나가지 않아요.</div>
+        <div class="mrow"><button class="btn" data-act="modal-close">닫기</button></div>`;
+    }
+    if (m.type === 'real-teamws-create') {
+      return `<h2>팀 워크스페이스 만들기</h2>
+        <div class="sub">팀 서버에 팀을 만들고(내가 팀장), 이 PC에 그 팀의 워크스페이스(폴더 · 브라우저 세션 · 터미널)를 만들어요. 팀원은 초대 코드로 들어와 같은 저장소 · 팀 설정을 받아요.</div>
+        <div class="mlabel">이름</div><div class="field-row"><input id="rtw-name" data-input="rtw-name" data-norestore data-enter="real-teamws-create-submit" value="${esc(m.name || '')}" maxlength="100" placeholder="예: 캡스톤 3조" autocomplete="off"></div>
+        <div class="mlabel">종류</div><div class="seg">${TEAM_TYPES.map(([v, l]) => `<button class="${m.ttype === v ? 'on' : ''}" data-act="real-teamws-type" data-t="${v}">${l}</button>`).join('')}</div>
+        <div class="mlabel">이 PC 폴더</div><div class="field-row"><code class="grow ellip" style="font-size:14px">${m.folder ? esc(m.folder) : `기본 위치: 문서${SEP}Cadora${SEP}(이름)`}</code><button class="btn sm" data-act="real-teamws-pick">폴더 선택…</button>${m.folder ? '<button class="btn sm" data-act="real-teamws-default">기본 위치</button>' : ''}</div>
+        <div class="mlabel">팀 저장소 (선택 · https)</div><div class="field-row"><input id="rtw-repo" data-input="rtw-repo" data-norestore value="${esc(m.repo || '')}" placeholder="https://github.com/팀/저장소.git" autocomplete="off" spellcheck="false"><input id="rtw-branch" class="rshort" data-input="rtw-branch" data-norestore value="${esc(m.branch || '')}" placeholder="main" autocomplete="off" spellcheck="false"></div>
+        <div class="rnote" style="margin-top:6px">저장소를 넣으면 팀원이 들어올 때 바로 받을 수 있어요. 고정 탭 · 스크립트 · AI 규칙은 만든 뒤 팀 화면의 "팀 설정 편집"에서 정해요.</div>
+        ${m.err ? `<div class="merr">${esc(m.err)}</div>` : ''}
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn primary" data-act="real-teamws-create-submit" ${m.busy ? 'disabled' : ''}>${m.busy ? '만드는 중…' : '만들기'}</button></div>`;
+    }
+    if (m.type === 'real-clone') {
+      const C = R.teamConfig(m.teamId), repo = C && C.snap && C.snap.config.repo;
+      const parent = m.parent || `문서${SEP}Cadora`;
+      const name = repo ? (repo.url.replace(/\/+$/, '').split('/').pop() || '').replace(/\.git$/i, '') : '';
+      return `<h2>팀 저장소 받기</h2>
+        <div class="sub">이 PC에서 아래 명령을 실행해요(셸 없이 git만 실행). 비공개 저장소면 Git이 GitHub 로그인 창을 띄울 수 있어요.</div>
+        <pre class="rcmd">git clone --branch=${esc(repo ? repo.baseBranch : '')} -- ${esc(repo ? repo.url : '')} "${esc(parent)}${SEP}${esc(name)}"</pre>
+        <div class="mlabel">받을 위치</div><div class="field-row"><code class="grow ellip">${esc(parent)}</code><button class="btn sm" data-act="real-clone-pick" ${m.busy ? 'disabled' : ''}>위치 바꾸기…</button>${m.parent ? `<button class="btn sm" data-act="real-clone-default" ${m.busy ? 'disabled' : ''}>기본 위치</button>` : ''}</div>
+        ${m.err ? `<div class="merr">${esc(m.err)}</div>` : ''}
+        <div class="mrow"><button class="btn" data-act="modal-close">${m.busy ? '닫기 (계속 받아요)' : '취소'}</button><button class="btn primary" data-act="real-clone-submit" ${repo && !m.busy ? '' : 'disabled'}>${m.busy ? '받는 중…' : '받기'}</button></div>`;
+    }
+    if (m.type === 'real-script') {
+      return `<h2>팀 스크립트 실행</h2>
+        <div class="sub">팀장이 정한 명령이에요. 무엇을 하는지 확인한 뒤 실행하세요. 이 워크스페이스 폴더에서 새 터미널을 열어 실행해요.</div>
+        <div class="mlabel">${esc(m.name)}</div><pre class="rcmd">${esc(m.command)}</pre>
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn primary" data-act="real-script-run">실행</button></div>`;
+    }
+    if (m.type === 'real-airules') {
+      return `<h2>팀 AI 규칙 <span class="rtag">${esc(m.path)}</span></h2>
+        <div class="sub">Claude Code 같은 에이전트가 읽는 지시문이에요. 팀장이 쓴 내용을 확인한 뒤 이 워크스페이스 폴더의 ${esc(m.path)}에 써요.</div>
+        <pre class="rcmd rrules">${esc(m.content)}</pre>
+        ${m.exists ? `<div class="merr">폴더에 ${esc(m.path)}가 이미 있어요. 덮어쓰면 원래 내용은 사라져요.</div>` : ''}
+        ${m.err ? `<div class="merr">${esc(m.err)}</div>` : ''}
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn ${m.exists ? 'danger' : 'primary'}" data-act="real-airules-write" ${m.busy ? 'disabled' : ''}>${m.exists ? '덮어쓰기' : '폴더에 쓰기'}</button></div>`;
+    }
+    if (m.type === 'real-team-config') {
+      const ta = (id, key, ph, rows = 3) => `<textarea id="${id}" data-input="${id}" rows="${rows}" placeholder="${esc(ph)}" spellcheck="false">${esc(m[key] || '')}</textarea>`;
+      return `<h2>팀 설정 편집 <span class="rtag">v${m.base} → v${m.base + 1}</span></h2>
+        <div class="sub">${esc(m.teamName)} 팀원 모두에게 새 버전으로 보내요. 팀원은 확인한 뒤 적용해요. 한 줄에 하나씩 "이름 | 주소(또는 명령)"으로 써요.</div>
+        <div class="rform">
+          <div class="mlabel">저장소 (https) · 기준 브랜치</div><div class="field-row"><input id="rc-repo" data-input="rc-repo" data-norestore value="${esc(m.repo || '')}" placeholder="https://github.com/팀/저장소.git" autocomplete="off" spellcheck="false"><input id="rc-branch" class="rshort" data-input="rc-branch" data-norestore value="${esc(m.branch || '')}" placeholder="main" autocomplete="off" spellcheck="false"></div>
+          <div class="mlabel">고정 탭</div>${ta('rc-tabs', 'tabs', '예: 이슈 보드 | github.com/팀/저장소/issues')}
+          <div class="mlabel">자료</div>${ta('rc-mats', 'mats', '예: 과제 안내 | lms.example.ac.kr/course/1')}
+          <div class="mlabel">필요한 서비스</div>${ta('rc-svcs', 'svcs', '예: Vercel | vercel.com')}
+          <div class="mlabel">실행 스크립트 <span class="rnote">팀원 PC에서는 누를 때마다 명령을 보여 주고 확인을 받아요</span></div>${ta('rc-scripts', 'scripts', '예: 설치 | npm install')}
+          <div class="mlabel">AI 규칙 파일</div><div class="seg rwrap">${AI_FILES.map(f => `<button class="${m.rulesPath === f ? 'on' : ''}" data-act="real-team-config-rules" data-f="${esc(f)}">${esc(f)}</button>`).join('')}</div>
+          ${ta('rc-rules', 'rules', '예: 커밋 메시지는 한국어로 써요. DB 스키마를 바꾸기 전에 팀 채널에 먼저 알려요.', 5)}
+          <div class="mlabel">변경 내용 (팀원에게 보여요)</div><div class="field-row"><input id="rc-sum" data-input="rc-sum" data-norestore value="${esc(m.summary || '')}" maxlength="200" placeholder="예: 이슈 보드 탭 추가" autocomplete="off"></div>
+        </div>
+        ${m.err ? `<div class="merr">${esc(m.err)}</div>` : ''}
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn primary" data-act="real-team-config-save" ${m.busy ? 'disabled' : ''}>v${m.base + 1}로 저장</button></div>`;
+    }
+    if (m.type === 'real-cal-add') {
+      return `<h2>일정 · 마감 추가</h2>
+        <div class="mlabel">제목</div><div class="field-row"><input id="rcal-title" data-input="rcal-title" data-norestore data-enter="real-cal-add-submit" value="${esc(m.title || '')}" maxlength="100" placeholder="예: 중간 발표 자료 제출" autocomplete="off"></div>
+        <div class="mlabel">종류</div><div class="seg">${[['deadline', '마감 (할 일 · D-day)'], ['event', '일정']].map(([v, l]) => `<button class="${m.kind === v ? 'on' : ''}" data-act="real-cal-kind" data-k="${v}">${l}</button>`).join('')}</div>
+        <div class="mlabel">날짜 · 시간 <span class="rnote">시간은 비워도 돼요</span></div><div class="field-row"><input id="rcal-date" type="date" data-input="rcal-date" data-norestore value="${esc(m.date || '')}"><input id="rcal-time" type="time" data-input="rcal-time" data-norestore value="${esc(m.time || '')}"></div>
+        <div class="mlabel">워크스페이스</div><div class="seg rwrap"><button class="${!m.wsId ? 'on' : ''}" data-act="real-cal-ws" data-id="">내 일정</button>${R.state.workspaces.map(w => `<button class="${m.wsId === w.id ? 'on' : ''}" data-act="real-cal-ws" data-id="${esc(w.id)}">${esc(w.name)}</button>`).join('')}</div>
+        ${m.err ? `<div class="merr">${esc(m.err)}</div>` : ''}
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn primary" data-act="real-cal-add-submit" ${m.busy ? 'disabled' : ''}>추가</button></div>`;
+    }
+    if (m.type === 'real-cal-item') {
+      const c = (R.state.calendar || []).find(x => x.id === m.id);
+      if (!c) return '<h2>일정</h2><div class="sub">지워진 일정이에요.</div><div class="mrow"><button class="btn" data-act="modal-close">닫기</button></div>';
+      const doneN = c.checklist.filter(k => k.done).length;
+      return `<h2>${esc(c.title)}${c.kind === 'deadline' ? ` <span class="rdday">${ddayLabel(c.date)}</span>` : ''}</h2>
+        <div class="sub"><i class="rdot" style="background:${calColor(c)}"></i> ${esc(calWsName(c))} · ${esc(c.date)} ${c.time ? esc(c.time) : '하루 종일'} · ${c.kind === 'deadline' ? '마감' : '일정'}${c.done ? ' · 끝냄' : ''}</div>
+        ${c.kind === 'deadline' ? `<div class="mlabel">남은 할 일 <span class="rnote">${doneN}/${c.checklist.length}${c.checklist.length ? ` · ${Math.round((doneN * 100) / c.checklist.length)}%` : ''}</span></div>
+          ${c.checklist.map(k => `<div class="rsvc ${k.done ? 'done' : ''}"><button class="rchk" data-act="real-cal-check" data-id="${esc(k.id)}" aria-pressed="${k.done}">${k.done ? '✓' : ''}</button><span class="grow ellip">${esc(k.text)}</span><button class="icon-btn" style="width:22px;height:22px" data-act="real-cal-check-del" data-id="${esc(k.id)}" aria-label="지우기">${ico('x', 12)}</button></div>`).join('')}
+          <div class="field-row"><input id="rcal-check" data-input="rcal-check" data-norestore data-enter="real-cal-check-add" value="${esc(m.check || '')}" maxlength="100" placeholder="할 일 추가 (Enter)" autocomplete="off"><button class="btn sm" data-act="real-cal-check-add">추가</button></div>` : ''}
+        <div class="mrow"><button class="btn danger" data-act="real-cal-del">삭제</button><span class="grow"></span><button class="btn" data-act="real-cal-done">${c.done ? '끝냄 취소' : '끝냄으로 표시'}</button><button class="btn primary" data-act="modal-close">닫기</button></div>`;
     }
     if (m.type === 'real-team-create') {
       return `<h2>팀 만들기</h2>
@@ -1127,7 +1420,7 @@
 
   const curTab = () => { const T = R.state.tabs[realSel]; return T ? T.tabs.find(t => t.id === T.activeTabId) : null; };
   const REAL_ACTIONS = R ? {
-    'real-ws': d => { realSel = d.id; ui.view = 'home'; ui.menu = null; R.select(d.id).then(() => later(50, () => R.focusTerminal(d.id))); },
+    'real-ws': d => { realTeamSetup = null; realSel = d.id; ui.view = 'home'; ui.menu = null; R.select(d.id).then(() => later(50, () => R.focusTerminal(d.id))); },
     'real-create-open': () => { ui.menu = null; ui.modal = { type: 'real-create', name: '', wtype: '과제', folder: null }; later(0, () => { const el = document.getElementById('r-name'); if (el) el.focus(); }); },
     'real-create-type': d => { ui.modal.wtype = d.t; },
     'real-create-pick': () => { const m = ui.modal; R.pickFolder().then(p => { if (p && ui.modal === m) { m.folder = p; render(); } }); },
@@ -1185,6 +1478,132 @@
     'real-agent-stop': d => { R.stopAgent(d.id); },
     'real-agent-view': d => { R.openAgentView(d.id).then(() => later(80, () => R.focusTerminal(realSel))); },
     'real-view': d => { ui.view = d.v; ui.menu = null; if (d.v === 'team' && teamServerOn() && !R.state.teams.loading) R.loadTeams(); },
+    'real-plans-open': () => { ui.menu = null; ui.modal = { type: 'real-plans' }; },
+    'real-plan-pick': d => { const p = PLANS.find(x => x.id === d.p); if (!p) return; ui.modal = null; toast(`${p.name} 플랜 — 데모 빌드라 아직 결제할 수 없어요. 정식 출시 때 열려요.`); },
+    'real-teamws-create-open': () => {
+      if (!teamServerOn()) return;
+      ui.menu = null; ui.modal = { type: 'real-teamws-create', name: '', ttype: 'DEV_TEAM', folder: null, repo: '', branch: '' };
+      later(0, () => { const el = document.getElementById('rtw-name'); if (el) el.focus(); });
+    },
+    'real-teamws-type': d => { const m = ui.modal; if (m && !m.busy && TEAM_TYPES.some(x => x[0] === d.t)) m.ttype = d.t; },
+    'real-teamws-pick': () => { const m = ui.modal; R.pickFolder().then(p => { if (p && ui.modal === m) { m.folder = p; render(); } }); },
+    'real-teamws-default': () => { if (ui.modal) ui.modal.folder = null; },
+    'real-teamws-create-submit': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-teamws-create' || m.busy) return;
+      const name = (m.name || '').trim(), repo = (m.repo || '').trim();
+      if (!name) { m.err = '이름을 입력해 주세요'; return; }
+      if (repo && !/^https:\/\/[A-Za-z0-9]/i.test(repo)) { m.err = '저장소 주소는 https://로 시작해야 해요(팀원이 바로 받을 수 있게).'; return; }
+      m.busy = true; m.err = null;
+      R.createTeamWorkspace({ name, type: m.ttype, folder: m.folder, repoUrl: repo, branch: m.branch || '' }).then(r => {
+        if (!r.ok) { if (ui.modal === m) { m.busy = false; m.err = r.error; render(); } else toast(esc(r.error)); return; }
+        openTeamWs(r.value, '팀 워크스페이스를 만들었어요. 팀 화면에서 초대 코드를 만들어 팀원을 부르세요');
+      });
+    },
+    'real-teamws-setup': d => {
+      if (!teamById(d.id)) return;
+      ui.menu = null; ui.view = 'home';
+      const w = R.linkedWs(d.id);
+      if (w) { realTeamSetup = null; realSel = w.id; R.select(w.id); return; }
+      realSel = null; realTeamSetup = d.id; R.loadTeamConfig(d.id);
+    },
+    'real-setup-clone-open': () => { if (realTeamSetup) ui.modal = { type: 'real-clone', teamId: realTeamSetup, parent: null }; },
+    'real-clone-pick': () => { const m = ui.modal; R.pickFolder().then(p => { if (p && ui.modal === m) { m.parent = p; render(); } }); },
+    'real-clone-default': () => { if (ui.modal) ui.modal.parent = null; },
+    'real-clone-submit': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-clone' || m.busy) return;
+      m.busy = true; m.err = null;
+      R.connectTeam(m.teamId, 'clone', m.parent || null).then(r => {
+        if (!r.ok) { if (ui.modal === m) { m.busy = false; m.err = r.error; render(); } else toast(esc(r.error)); return; }
+        openTeamWs(r.value, '저장소를 받아 팀 워크스페이스를 준비했어요');
+      });
+    },
+    'real-setup-cancel': () => { R.cancelClone(); },
+    'real-setup-folder': () => { const id = realTeamSetup; if (id) R.pickFolder().then(p => { if (p) connectTeam(id, 'folder', p); }); },
+    'real-setup-new': () => { if (realTeamSetup) connectTeam(realTeamSetup, 'new', null); },
+    'real-setup-link': d => { const id = realTeamSetup; if (id) R.linkWorkspace(d.id, id).then(r => { if (r.ok) openTeamWs(r.value, '팀 워크스페이스로 바꿨어요. 오른쪽 카드에서 팀 설정을 적용하세요'); else toast(esc(r.error)); }); },
+    'real-team-apply': () => { const w = realWs(realSel); if (w && w.team) R.applyTeamConfig(w.id).then(r => toast(r.ok ? `팀 설정 v${r.value}을 적용했어요` : esc(r.error))); },
+    'real-team-link': d => { if (realSel && /^https?:\/\//i.test(d.url || '')) R.openTab(realSel, d.url); },
+    'real-svc': d => { const w = realWs(realSel); if (w && w.team) R.setTeamService(w.id, d.id, !w.team.services[d.id]); },
+    'real-script-open': d => {
+      const w = realWs(realSel), C = w && w.team && R.teamConfig(w.team.id), s = C && C.snap && C.snap.config.scripts.find(x => x.id === d.id);
+      if (s) ui.modal = { type: 'real-script', wsId: w.id, name: s.name, command: s.command };
+    },
+    'real-script-run': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-script') return;
+      ui.modal = null;
+      R.runTeamScript(m.wsId, m.command).then(done => { if (done) { toast(`${esc(m.name)} — 새 터미널에서 실행했어요`); later(80, () => R.focusTerminal(m.wsId)); } });
+    },
+    'real-airules-open': () => {
+      const w = realWs(realSel), C = w && w.team && R.teamConfig(w.team.id), snap = C && C.snap;
+      if (snap && snap.config.aiRules) ui.modal = { type: 'real-airules', wsId: w.id, version: snap.version, path: snap.config.aiRules.path, content: snap.config.aiRules.content, exists: false };
+    },
+    'real-airules-write': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-airules' || m.busy) return;
+      m.busy = true; m.err = null;
+      R.writeAiRules(m.wsId, m.version, m.exists).then(r => {
+        if (ui.modal !== m) return;
+        m.busy = false;
+        if (!r.ok) { m.err = r.error; render(); return; }
+        if (r.value.status === 'exists') { m.exists = true; render(); return; }
+        ui.modal = null; toast(`${esc(m.path)}에 팀 AI 규칙을 썼어요`); render();
+      });
+    },
+    'real-teamws-unlink': () => { const w = realWs(realSel); if (w) R.unlinkWorkspace(w.id).then(done => { if (done) toast('개인 워크스페이스로 바꿨어요'); }); },
+    'real-team-open': d => { if (teamById(d.id)) { ui.view = 'team'; R.selectTeam(d.id); } },
+    'real-team-config-open': () => {
+      const t = realTeamSel(); if (!t || t.myRole !== 'LEADER') return;
+      R.loadTeamConfig(t.id).then(snap => {
+        if (R.teamConfig(t.id) && R.teamConfig(t.id).error) { toast(esc(R.teamConfig(t.id).error)); return; }
+        const c = snap ? snap.config : R.emptyConfig();
+        const lines = (a, k) => a.map(x => `${x[k]} | ${x.url}`).join('\n');
+        ui.modal = { type: 'real-team-config', teamId: t.id, teamName: t.name, base: snap ? snap.version : 0, prev: snap ? snap.config : null,
+          repo: c.repo ? c.repo.url : '', branch: c.repo ? c.repo.baseBranch : 'main', tabs: lines(c.pinnedTabs, 'title'), mats: lines(c.materials, 'title'), svcs: lines(c.services, 'name'),
+          scripts: c.scripts.map(s => `${s.name} | ${s.command}`).join('\n'), rulesPath: c.aiRules ? c.aiRules.path : 'CLAUDE.md', rules: c.aiRules ? c.aiRules.content : '', summary: '' };
+        render();
+      });
+    },
+    'real-team-config-rules': d => { const m = ui.modal; if (m && AI_FILES.includes(d.f)) m.rulesPath = d.f; },
+    'real-team-config-save': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-team-config' || m.busy) return;
+      const b = buildTeamConfig(m);
+      if (b.err) { m.err = b.err; return; }
+      m.busy = true; m.err = null;
+      R.saveTeamConfig(m.teamId, m.base, b.config, m.summary || '').then(r => {
+        if (!r.ok) { if (ui.modal === m) { m.busy = false; m.err = r.error; render(); } else toast(esc(r.error)); return; }
+        if (ui.modal === m) ui.modal = null;
+        toast(`팀 설정 v${r.value.version}을 저장했어요 — 팀원 화면에 "새 팀 설정"이 보여요`);
+        render();
+      });
+    },
+    'real-cal-move': d => {
+      const n = Number(d.d);
+      if (!n) { realCalMonth = null; return; }
+      const [y, mo] = (realCalMonth || ymd(new Date()).slice(0, 7)).split('-').map(Number), t = new Date(y, mo - 1 + n, 1);
+      realCalMonth = `${t.getFullYear()}-${z(t.getMonth() + 1)}`;
+    },
+    'real-cal-add-open': d => {
+      ui.modal = { type: 'real-cal-add', title: '', kind: 'deadline', date: /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') ? d.date : ymd(new Date()), time: '', wsId: realSel && realWs(realSel) ? realSel : null };
+      later(0, () => { const el = document.getElementById('rcal-title'); if (el) el.focus(); });
+    },
+    'real-cal-kind': d => { if (ui.modal) ui.modal.kind = d.k === 'event' ? 'event' : 'deadline'; },
+    'real-cal-ws': d => { if (ui.modal) ui.modal.wsId = d.id || null; },
+    'real-cal-add-submit': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-cal-add' || m.busy) return;
+      if (!(m.title || '').trim()) { m.err = '제목을 입력해 주세요'; return; }
+      m.busy = true; m.err = null;
+      R.addCalendar({ wsId: m.wsId || null, title: m.title, date: m.date || '', time: m.time || null, kind: m.kind }).then(r => {
+        if (!r.ok) { if (ui.modal === m) { m.busy = false; m.err = r.error; render(); } return; }
+        ui.modal = r.value.kind === 'deadline' ? { type: 'real-cal-item', id: r.value.id, check: '' } : null;
+        realCalMonth = r.value.date.slice(0, 7);
+        toast(`${esc(r.value.title)} 추가했어요`); render();
+      });
+    },
+    'real-cal-open': d => { ui.modal = { type: 'real-cal-item', id: d.id, check: '' }; },
+    'real-cal-check': d => { const m = ui.modal, c = m && (R.state.calendar || []).find(x => x.id === m.id), k = c && c.checklist.find(x => x.id === d.id); if (k) R.updateCalendar(c.id, { checklist: { id: k.id, done: !k.done } }); },
+    'real-cal-check-del': d => { const m = ui.modal; if (m && m.type === 'real-cal-item') R.updateCalendar(m.id, { checklist: { id: d.id, remove: true } }); },
+    'real-cal-check-add': () => { const m = ui.modal; if (!m || m.type !== 'real-cal-item' || !(m.check || '').trim()) return; const text = m.check; m.check = ''; R.updateCalendar(m.id, { checklist: { add: text } }); },
+    'real-cal-done': () => { const m = ui.modal, c = m && (R.state.calendar || []).find(x => x.id === m.id); if (c) R.updateCalendar(c.id, { done: !c.done }); },
+    'real-cal-del': () => { const m = ui.modal; if (!m || m.type !== 'real-cal-item') return; ui.modal = null; R.removeCalendar(m.id).then(done => { if (done) toast('일정을 지웠어요'); }); },
     'real-team-sel': d => { R.selectTeam(d.id); },
     'real-team-refresh': () => { if (teamServerOn() && !R.state.teams.loading) R.loadTeams(); },
     'real-team-create-open': () => {
@@ -1229,8 +1648,9 @@
       R.acceptInvite(m.code || '').then(r => {
         if (!r.ok) { if (ui.modal === m) { m.busy = false; m.preview = null; m.err = r.error; render(); } else toast(esc(r.error)); return; }
         if (ui.modal === m) ui.modal = null;
-        ui.view = 'team';
-        toast(`${esc(r.value.name)} 팀에 들어왔어요`);
+        ui.view = 'home'; realSel = null; realTeamSetup = r.value.id;
+        R.loadTeamConfig(r.value.id);
+        toast(`${esc(r.value.name)} 팀에 들어왔어요 — 이 PC에 팀 워크스페이스를 준비하세요`);
         render();
       });
     },
@@ -2314,6 +2734,21 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
     'real-client-id': v => { ui.clientIdInput = v; },
     'real-su-name': v => { ui.suName = v; ui.suErr = null; },
     'rt-name': v => { ui.modal.name = v; ui.modal.err = null; },
+    'rtw-name': v => { ui.modal.name = v; ui.modal.err = null; },
+    'rtw-repo': v => { ui.modal.repo = v; ui.modal.err = null; },
+    'rtw-branch': v => { ui.modal.branch = v; },
+    'rc-repo': v => { ui.modal.repo = v; ui.modal.err = null; },
+    'rc-branch': v => { ui.modal.branch = v; ui.modal.err = null; },
+    'rc-tabs': v => { ui.modal.tabs = v; ui.modal.err = null; },
+    'rc-mats': v => { ui.modal.mats = v; ui.modal.err = null; },
+    'rc-svcs': v => { ui.modal.svcs = v; ui.modal.err = null; },
+    'rc-scripts': v => { ui.modal.scripts = v; ui.modal.err = null; },
+    'rc-rules': v => { ui.modal.rules = v; ui.modal.err = null; },
+    'rc-sum': v => { ui.modal.summary = v; },
+    'rcal-title': v => { ui.modal.title = v; ui.modal.err = null; },
+    'rcal-date': v => { ui.modal.date = v; ui.modal.err = null; },
+    'rcal-time': v => { ui.modal.time = v; },
+    'rcal-check': v => { ui.modal.check = v; },
     // 코드를 바꾸면 미리보기를 지운다(다른 코드의 팀 정보로 참여하지 않게).
     'rt-code': v => { const m = ui.modal, shown = !!(m.preview || m.err); m.code = v; m.preview = null; m.err = null; if (shown) render(); },
   };

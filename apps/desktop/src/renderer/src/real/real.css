@@ -211,3 +211,64 @@ body.web-focus .toasts { top: 8px; bottom: auto; }
 .rinvite b { display: block; font-size: 16.5px; }
 .rinvite span { font-size: 14px; color: var(--text-2); }
 .field-row input.rmono { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-size: 14px; }
+
+/* ───────── 팀 워크스페이스 · 팀 설정 · 캘린더 · 요금제 (0.6.0) ───────── */
+.tagk.team { background: var(--accent-50); color: var(--accent-600); }
+.wsq.rteamq { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .55); }
+.wsq.rpend { background: #94a3b8; }
+.rsetup .rchoices { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+.rchoice { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; background: #fff; }
+.rchoice > span { color: var(--text-2); font-size: 13px; line-height: 1.5; word-break: break-all; }
+.rchoice .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+.rcfg { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; align-items: baseline; }
+.rcfg .k { width: 96px; flex: none; color: var(--text-3); }
+.rcfg code, .rchoice code { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+.rpill { display: inline-block; padding: 2px 8px; margin: 0 4px 4px 0; border-radius: 999px; background: var(--accent-50); color: var(--accent-600); font-size: 12px; }
+.rmute { color: var(--text-3); font-size: 12px; }
+.rsync { font-size: 12px; padding: 2px 8px; border-radius: 999px; margin-right: 6px; white-space: nowrap; }
+.rsync.ok { background: #dcfce7; color: #166534; }
+.rsync.wait { background: var(--amber-50); color: #92400e; }
+.rbanner { display: flex; align-items: center; gap: 8px; justify-content: space-between; margin: 4px 0 8px; padding: 8px 10px; border-radius: 8px; background: var(--amber-50); color: #92400e; font-size: 13px; }
+.rsub { font-size: 12px; color: var(--text-3); margin: 10px 0 4px; display: flex; gap: 6px; align-items: baseline; }
+.rlinkrow { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; padding: 5px 6px; border-radius: 6px; font-size: 13px; color: var(--text); background: none; border: 0; cursor: pointer; }
+.rlinkrow:hover { background: var(--accent-50); }
+.rlinkrow code { font-family: var(--mono); font-size: 11px; color: var(--text-3); max-width: 45%; }
+.rsvc { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; }
+.rsvc.done .grow { color: var(--text-3); text-decoration: line-through; }
+.rchk { width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid var(--line-2); background: #fff; font-size: 12px; line-height: 1; color: #fff; cursor: pointer; flex: none; padding: 0; }
+.rsvc.done .rchk { background: var(--accent); border-color: var(--accent); }
+.racts { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.rcmd { font-family: var(--mono); font-size: 12px; background: #14171b; color: #d0d6de; padding: 10px 12px; border-radius: 8px; white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto; margin: 6px 0; }
+.rcmd.rrules { max-height: 320px; }
+.modal .rform { max-height: 58vh; overflow: auto; padding-right: 4px; }
+.modal textarea { width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12.5px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; resize: vertical; }
+.field-row input.rshort { flex: 0 0 110px; width: 110px; }
+.seg.rwrap { flex-wrap: wrap; }
+.rcal-grid { display: grid; grid-template-columns: repeat(7, 1fr); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 8px 0; }
+.rcal-dow { padding: 6px 8px; font-size: 12px; color: var(--text-3); background: #f8fafc; border-bottom: 1px solid var(--line); }
+.rcal-day { min-height: 84px; padding: 4px 6px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; cursor: pointer; overflow: hidden; min-width: 0; }
+.rcal-day:nth-child(7n) { border-right: 0; }
+.rcal-day:hover { background: #f8fafc; }
+.rcal-day.out { background: #fafafa; color: var(--text-3); }
+.rcal-day .n { font-size: 12px; align-self: flex-start; }
+.rcal-day.today .n { background: var(--accent); color: #fff; border-radius: 999px; padding: 0 6px; }
+.rcal-day .more { font-size: 11px; color: var(--text-3); }
+.rcal-ev { text-align: left; font-size: 11.5px; border: 0; border-left: 3px solid var(--c); background: color-mix(in srgb, var(--c) 12%, white); border-radius: 4px; padding: 1px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; color: var(--text); }
+.rcal-ev.deadline { font-weight: 600; }
+.rcal-ev.done { opacity: .5; text-decoration: line-through; }
+.rcal-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 4px; border: 0; border-bottom: 1px solid var(--line); background: none; text-align: left; font-size: 13px; cursor: pointer; color: var(--text); }
+.rcal-row i, .rcal-ws i, .rdot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; flex: none; }
+.rcal-ws { display: flex; align-items: center; gap: 8px; padding: 3px 18px; font-size: 13px; color: var(--side-text); }
+.rcal-ws span:last-child { color: var(--side-mute); font-size: 11px; }
+.rdday { font-size: 11.5px; font-weight: 700; color: var(--red); margin-left: 6px; white-space: nowrap; }
+.modal:has(.rplans) { width: min(980px, 94vw); max-width: none; }
+.rplans { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
+.rplan { position: relative; border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 6px; }
+.rplan.best { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-50); }
+.rplan .nm { font-size: 16px; }
+.rplan .pr { font-size: 26px; font-weight: 800; }
+.rplan .pr span { font-size: 13px; font-weight: 500; color: var(--text-3); margin-left: 2px; }
+.rplan .yr, .rplan .who { font-size: 12.5px; color: var(--text-2); }
+.rplan ul { margin: 6px 0 10px; padding-left: 18px; font-size: 13px; line-height: 1.6; flex: 1; }
+.rbest { position: absolute; top: -10px; right: 12px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.rplan-btn { margin-right: 8px; }

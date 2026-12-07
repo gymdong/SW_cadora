@@ -50,6 +50,8 @@ const bridge: CadoraBridge = {
     removeEnv: (id, name) => call('workspace:removeEnv', id, name),
     openFolder: (id) => call('workspace:openFolder', id),
     pickFolder: () => call('workspace:pickFolder'),
+    linkTeam: (id, link) => call('workspace:linkTeam', id, link),
+    setTeamProgress: (id, patch) => call('workspace:setTeamProgress', id, patch),
   },
   browser: {
     openTab: (wsId, url) => call('browser:openTab', wsId, url),
@@ -97,7 +99,7 @@ const bridge: CadoraBridge = {
     completeSignup: (displayName) => call('team:completeSignup', displayName),
     setGithubClientId: (clientId) => call('team:setGithubClientId', clientId),
     teams: () => call('team:teams'),
-    createTeam: (name, type) => call('team:createTeam', name, type),
+    createTeam: (name, type, config) => call('team:createTeam', name, type, config ?? null),
     members: (teamId) => call('team:members', teamId),
     invites: (teamId) => call('team:invites', teamId),
     createInvite: (teamId, role, expiresInHours) => call('team:createInvite', teamId, role, expiresInHours),
@@ -107,6 +109,19 @@ const bridge: CadoraBridge = {
     leaveTeam: (teamId) => call('team:leaveTeam', teamId),
     removeMember: (teamId, userId) => call('team:removeMember', teamId, userId),
     deleteTeam: (teamId) => call('team:deleteTeam', teamId),
+    teamInfo: (teamId) => call('team:teamInfo', teamId),
+    config: (teamId) => call('team:config', teamId),
+    saveConfig: (teamId, baseVersion, config, summary) => call('team:saveConfig', teamId, baseVersion, config, summary),
+    reportSync: (teamId, appliedVersion, onboarding) => call('team:reportSync', teamId, appliedVersion, onboarding),
+    cloneRepo: (teamId, parentDir) => call('team:cloneRepo', teamId, parentDir),
+    cancelClone: () => call('team:cancelClone'),
+    writeAiRules: (wsId, version, overwrite) => call('team:writeAiRules', wsId, version, overwrite),
+  },
+  calendar: {
+    list: () => call('calendar:list'),
+    add: (input) => call('calendar:add', input),
+    update: (id, patch) => call('calendar:update', id, patch),
+    remove: (id) => call('calendar:remove', id),
   },
   on: (event, cb) => {
     if (!EVENTS.includes(event)) throw new Error('알 수 없는 이벤트예요.');

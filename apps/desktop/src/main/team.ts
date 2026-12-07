@@ -9,7 +9,19 @@
  */
 import { z } from 'zod';
 import { AuthError, type ApiMethod, type ApiReply } from './auth';
-import type { InviteRole, Role, TeamInviteCreated, TeamInvitePreview, TeamMembers, TeamPendingInvite, TeamSummary, TeamType } from '../shared/bridge';
+import type {
+  InviteRole,
+  Role,
+  TeamConfig,
+  TeamConfigSnapshot,
+  TeamInviteCreated,
+  TeamInvitePreview,
+  TeamMembers,
+  TeamOnboarding,
+  TeamPendingInvite,
+  TeamSummary,
+  TeamType,
+} from '../shared/bridge';
 
 export const TEAM_TYPES = ['DEV_TEAM', 'ASSIGNMENT', 'CONTEST', 'CUSTOM'] as const satisfies readonly TeamType[];
 export const INVITE_ROLES = ['MEMBER', 'VIEWER'] as const satisfies readonly InviteRole[];
@@ -65,9 +77,165 @@ const Name = (fallback: string) =>
 const Time = z.string().min(1).max(64);
 const TypeSchema = z.string().min(1).max(40);
 
-const DetailSchema = z.object({ id: Id, name: Name('(이름 없는 팀)'), type: TypeSchema, myRole: RoleSchema });
-const WorkspaceSchema = z.object({ id: Id, name: Name('(이름 없는 팀)'), type: TypeSchema });
-const MemberSchema = z.object({ userId: Id, displayName: Name('(이름 없음)'), role: RoleSchema });
+const Version = z.number().int().min(0).max(1_000_000_000).catch(0);
+const DetailSchema = z.object({ id: Id, name: Name('(이름 없는 팀)'), type: TypeSchema, myRole: RoleSchema, configVersion: Version });
+const WorkspaceSchema = z.object({ id: Id, name: Name('(이름 없는 팀)'), type: TypeSchema, configVersion: Version });
+const STEP_IDS = ['clone', 'install', 'secrets', 'services', 'server'] as const;
+const STEP_STATUS = ['pending', 'running', 'done', 'failed', 'skipped'] as const;
+/** 팀원의 준비 단계(§1.6). 모양이 다르면 없는 것으로 본다(설명 글 detail은 화면에 쓰지 않으므로 버린다). */
+const OnboardingIn = z
+  .object({
+    steps: z.array(z.object({ id: z.enum(STEP_IDS), status: z.enum(STEP_STATUS) })).max(20),
+    services: z.array(z.object({ id: z.string().max(200), done: z.boolean() })).max(500),
+  })
+  .nullable()
+  .catch(null);
+const MemberSchema = z.object({ userId: Id, displayName: Name('(이름 없음)'), role: RoleSchema, appliedVersion: Version, onboarding: OnboardingIn });
+const summaryOf = (t: { id: string; name: string; type: string; myRole: string; configVersion: number }): TeamSummary => ({
+  id: t.id,
+  name: t.name,
+  type: t.type,
+  myRole: t.myRole as Role,
+  configVersion: t.configVersion,
+});
+
+// ───────────── 팀 설정(공유 층 §1.4) ─────────────
+// 서버 ConfigValidator와 같은 규칙으로 먼저 검사한다. 팀장이 정한 값은 팀원 PC에서 쓰이므로 받을 때도 검사한다.
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\x00-\x20\x7f]/;
+const CREDENTIALS = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*@/;
+const WEB = /^https?:\/\/[^/?#]/i;
+const REPO = /^(?:(?:https?|ssh|git):\/\/[A-Za-z0-9[][\s\S]*|[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[\s\S]+)$/i;
+// eslint-disable-next-line no-control-regex
+const BRANCH = /^(?!-)(?!\/)(?![\s\S]*(?:\.\.|\/\/|@\{|\/\.))(?![\s\S]*(?:\/|\.lock|\.)$)[^\x00-\x20\x7f~^:?*[\\]{1,255}$/;
+/** 서버 safeUrl과 같다: 2048자 이하, 역슬래시·공백·제어 문자·사용자 정보(user@) 없음. */
+export const safeUrl = (s: string): boolean => s.length <= 2048 && !s.includes('\\') && !CONTROL.test(s) && !CREDENTIALS.test(s);
+export const isWebUrl = (s: string): boolean => safeUrl(s) && WEB.test(s);
+export const isRepoUrl = (s: string): boolean => safeUrl(s) && REPO.test(s);
+export const isBranch = (s: string): boolean => s.length <= 255 && BRANCH.test(s);
+/** 받아서(git clone) 쓸 수 있는 저장소: https만(로컬 파일·ext:: 같은 다른 방식은 받지 않는다). */
+export const isCloneUrl = (s: string): boolean => isRepoUrl(s) && /^https:\/\/[A-Za-z0-9]/i.test(s);
+/** AI 규칙으로 쓸 수 있는 파일. 설정 파일(.claude/settings.json 등)이나 .git 안에는 쓰지 않는다(명령 실행으로 이어질 수 있다). */
+export const AI_RULE_FILES = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', '.cursorrules', '.github/copilot-instructions.md'] as const;
+export const isAiRulesPath = (p: string): boolean => (AI_RULE_FILES as readonly string[]).includes(p);
+/** 목록 하나에 넣을 수 있는 항목 수(화면 편집기 기준) */
+export const LIST_MAX = 30;
+export const AI_RULES_MAX = 20000;
+
+const Shown = (max: number, fallback: string) =>
+  z
+    .string()
+    .max(20000)
+    // eslint-disable-next-line no-control-regex
+    .transform((s) => clip(s.replace(/[\x00-\x1f\x7f]/g, ' ').trim(), max) || fallback);
+const ItemId = z.string().min(1).max(200);
+const WebUrlIn = z.string().refine(isWebUrl);
+const LinkIn = z.object({ id: ItemId, title: Shown(200, '(제목 없음)'), url: WebUrlIn });
+const ViewerConfigIn = z.object({
+  repo: z.object({ url: z.string().refine(isRepoUrl), baseBranch: z.string().refine(isBranch) }).nullable(),
+  pinnedTabs: z.array(LinkIn).max(500),
+  materials: z.array(LinkIn).max(500),
+  services: z.array(z.object({ id: ItemId, name: Shown(200, '(이름 없음)'), url: WebUrlIn })).max(500),
+});
+const SharedConfigIn = ViewerConfigIn.extend({
+  scripts: z
+    .array(
+      z.object({
+        id: ItemId,
+        name: Shown(200, '(이름 없음)'),
+        command: z.string().min(1).max(4000),
+        autoStart: z.boolean(),
+        requiresApproval: z.boolean(),
+        port: z.number().int().min(0).max(65535).optional(),
+        host: z.string().max(300).optional(),
+      }),
+    )
+    .max(500),
+  aiRules: z.object({ path: z.string().max(300), content: z.string().max(200000) }).nullable(),
+  secrets: z.array(z.object({ name: z.string().max(300) })).max(500),
+  watch: z.object({ extraIgnore: z.array(z.string().max(1000)).max(1000) }),
+});
+const SnapshotIn = z.object({ version: z.number().int().min(1).max(1_000_000_000), config: z.unknown(), authorId: z.string().max(100), createdAt: Time });
+
+/** 서버가 준 설정 한 버전을 화면용으로 바꾼다. 보기 전용(VIEWER)은 일부 항목만 온다. */
+export function parseSnapshot(data: unknown): TeamConfigSnapshot | null {
+  const s = SnapshotIn.safeParse(data);
+  if (!s.success) return null;
+  const full = SharedConfigIn.safeParse(s.data.config);
+  if (full.success) return { version: s.data.version, config: full.data, viewerOnly: false, authorId: s.data.authorId, createdAt: s.data.createdAt };
+  const viewer = ViewerConfigIn.safeParse(s.data.config);
+  if (!viewer.success) return null;
+  return {
+    version: s.data.version,
+    config: { ...viewer.data, scripts: [], aiRules: null, secrets: [], watch: { extraIgnore: [] } },
+    viewerOnly: true,
+    authorId: s.data.authorId,
+    createdAt: s.data.createdAt,
+  };
+}
+
+const Plain = (max: number) => z.string().min(1).max(max).refine((s) => !hasControl(s) && s.trim() === s);
+const OutId = z.string().regex(/^[A-Za-z0-9_-]{1,40}$/);
+const uniqueIds = (a: Array<{ id: string }>) => new Set(a.map((x) => x.id)).size === a.length;
+const LinkOut = z.object({ id: OutId, title: Plain(100), url: z.string().refine(isWebUrl) }).strict();
+/** 팀장이 저장하는 설정(엄격). 저장소는 https만 받는다(팀원이 그대로 받을 수 있게). */
+export const TeamConfigSchema = z
+  .object({
+    repo: z.object({ url: z.string().refine(isCloneUrl), baseBranch: z.string().refine(isBranch) }).strict().nullable(),
+    scripts: z
+      .array(
+        z
+          .object({
+            id: OutId,
+            name: Plain(100),
+            command: Plain(1000),
+            autoStart: z.boolean(),
+            requiresApproval: z.boolean(),
+            port: z.number().int().min(1).max(65535).optional(),
+            host: z.string().max(253).optional(),
+          })
+          .strict(),
+      )
+      .max(LIST_MAX)
+      .refine(uniqueIds),
+    pinnedTabs: z.array(LinkOut).max(LIST_MAX).refine(uniqueIds),
+    materials: z.array(LinkOut).max(LIST_MAX).refine(uniqueIds),
+    services: z.array(z.object({ id: OutId, name: Plain(100), url: z.string().refine(isWebUrl) }).strict()).max(LIST_MAX).refine(uniqueIds),
+    aiRules: z.object({ path: z.string().refine(isAiRulesPath), content: z.string().min(1).max(AI_RULES_MAX) }).strict().nullable(),
+    secrets: z.array(z.object({ name: z.string().min(1).max(200) }).strict()).max(100),
+    watch: z.object({ extraIgnore: z.array(z.string().max(500)).max(200) }).strict(),
+  })
+  .strict();
+const SECTION: Record<string, string> = {
+  repo: '저장소',
+  scripts: '실행 스크립트',
+  pinnedTabs: '고정 탭',
+  materials: '자료',
+  services: '필요한 서비스',
+  aiRules: 'AI 규칙',
+  secrets: '비밀값 이름',
+  watch: '감시 제외',
+};
+/** 설정 검사에서 처음 걸린 곳을 안내 문장으로 바꾼다. */
+export function configProblem(e: z.ZodError): string {
+  const i = e.issues[0];
+  const [sec, idx, field] = i?.path ?? [];
+  const where = SECTION[String(sec)] ?? '팀 설정';
+  if (sec === 'repo') return idx === 'baseBranch' ? '기준 브랜치 이름이 git 규칙에 맞지 않아요.' : '저장소 주소는 https://로 시작해야 해요(아이디·비밀번호는 넣지 마세요).';
+  if (sec === 'aiRules') return idx === 'path' ? `AI 규칙 파일은 ${AI_RULE_FILES.join(', ')} 중 하나여야 해요.` : `AI 규칙 내용은 1~${AI_RULES_MAX}자로 써 주세요.`;
+  const row = typeof idx === 'number' ? ` ${idx + 1}번째 줄` : '';
+  if (field === 'url') return `${where}${row}의 주소는 http:// 또는 https://로 시작해야 해요.`;
+  if (typeof idx === 'number') return `${where}${row}을 확인해 주세요(이름 1~100자, 명령 1~1000자, 앞뒤 공백 없이).`;
+  if (i?.code === 'too_big') return `${where}은 ${LIST_MAX}개까지 넣을 수 있어요.`;
+  return `${where} 형식이 올바르지 않아요.`;
+}
+const OnboardingOut = z
+  .object({
+    steps: z.array(z.object({ id: z.enum(STEP_IDS), status: z.enum(STEP_STATUS) }).strict()).max(STEP_IDS.length),
+    services: z.array(z.object({ id: z.string().min(1).max(200), done: z.boolean() }).strict()).max(500),
+  })
+  .strict();
+const SUMMARY_MAX = 200;
 const PendingSchema = z.object({ id: Id, role: InviteRoleSchema, expiresAt: Time });
 const InvitationSchema = z.object({ id: Id, code: z.string().regex(INVITE_CODE), expiresAt: Time });
 const PreviewSchema = z.object({ workspaceName: Name('(이름 없는 팀)'), inviterName: Name('(이름 없음)'), role: InviteRoleSchema, expiresAt: Time });
@@ -75,7 +243,21 @@ const AcceptedSchema = z.object({ workspace: WorkspaceSchema });
 const ErrorCodeSchema = z.object({ error: z.object({ code: z.string().regex(/^[a-z_]{1,64}$/) }) });
 
 /** 어떤 일을 하다 난 오류인지. 같은 code라도 안내가 다르다. */
-type Doing = 'list' | 'create' | 'team' | 'members' | 'invite-create' | 'invite-list' | 'revoke' | 'invite' | 'leave' | 'remove-member' | 'delete';
+type Doing =
+  | 'list'
+  | 'create'
+  | 'team'
+  | 'members'
+  | 'invite-create'
+  | 'invite-list'
+  | 'revoke'
+  | 'invite'
+  | 'leave'
+  | 'remove-member'
+  | 'delete'
+  | 'config'
+  | 'config-save'
+  | 'sync';
 
 const FORBIDDEN: Partial<Record<Doing, string>> = {
   'invite-create': '팀장만 초대를 만들 수 있어요.',
@@ -83,6 +265,7 @@ const FORBIDDEN: Partial<Record<Doing, string>> = {
   revoke: '팀장만 초대를 회수할 수 있어요.',
   'remove-member': '팀장만 팀원을 내보낼 수 있어요.',
   delete: '팀장만 팀을 지울 수 있어요.',
+  'config-save': '팀장만 팀 설정을 바꿀 수 있어요.',
 };
 
 /** 서버 오류 응답을 화면 안내로 바꾼다. 서버의 message는 쓰지 않는다. */
@@ -104,7 +287,17 @@ export function teamError(r: ApiReply, doing: Doing): AuthError {
     case 'last_leader':
       return say('팀의 마지막 팀장은 나갈 수 없어요. 팀을 없애려면 "팀 삭제"를 쓰세요.');
     case 'invalid_request':
-      return say(doing === 'create' ? '팀 이름(1~100자)과 종류를 확인해 주세요.' : doing === 'invite-create' ? '초대 역할과 유효 시간(1~720시간)을 확인해 주세요.' : '요청 내용이 올바르지 않아요.');
+      return say(
+        doing === 'create'
+          ? '팀 이름(1~100자)과 종류를 확인해 주세요.'
+          : doing === 'invite-create'
+            ? '초대 역할과 유효 시간(1~720시간)을 확인해 주세요.'
+            : doing === 'config-save'
+              ? '팀 설정을 저장하지 못했어요. 주소 형식과, 변경 내용에 이메일·경로·토큰 같은 값이 없는지 확인해 주세요.'
+              : '요청 내용이 올바르지 않아요.',
+      );
+    case 'config_conflict':
+      return say('다른 곳에서 팀 설정이 먼저 바뀌었어요. 최신 설정을 다시 불러온 뒤 고쳐 주세요.');
     case 'rate_limited':
       return say('요청이 많아요. 잠시 후 다시 시도해 주세요.');
     default:
@@ -145,18 +338,68 @@ export class TeamService {
     if (r.status !== 200) throw teamError(r, 'list');
     const p = z.array(DetailSchema).max(1000).safeParse(r.data);
     if (!p.success) throw invalidResponse();
-    return p.data.map((t) => ({ id: t.id, name: t.name, type: t.type, myRole: t.myRole }));
+    return p.data.map(summaryOf);
   }
 
-  async create(name: string, type: TeamType): Promise<TeamSummary> {
+  async create(name: string, type: TeamType, config?: TeamConfig | null): Promise<TeamSummary> {
     const clean = cleanTeamName(name);
     if (!clean) throw badInput('팀 이름은 1~100자로 써 주세요.');
     if (!(TEAM_TYPES as readonly string[]).includes(type)) throw badInput('팀 종류를 골라 주세요.');
-    const r = await this.send('POST', '/workspaces', { name: clean, type });
+    let body: { name: string; type: TeamType; config?: TeamConfig } = { name: clean, type };
+    if (config) {
+      const c = TeamConfigSchema.safeParse(config);
+      if (!c.success) throw badInput(configProblem(c.error));
+      body = { ...body, config: c.data };
+    }
+    const r = await this.send('POST', '/workspaces', body);
     if (r.status !== 201 && r.status !== 200) throw teamError(r, 'create');
     const p = WorkspaceSchema.safeParse(r.data);
     if (!p.success) throw invalidResponse();
-    return { id: p.data.id, name: p.data.name, type: p.data.type, myRole: 'LEADER' };
+    return summaryOf({ ...p.data, myRole: 'LEADER', configVersion: p.data.configVersion || (body.config ? 1 : 0) });
+  }
+
+  /** 팀 하나의 정보(내 역할·최신 설정 버전). */
+  async info(teamId: string): Promise<TeamSummary> {
+    const r = await this.send('GET', `/workspaces/${seg(teamId)}`);
+    if (r.status !== 200) throw teamError(r, 'team');
+    const p = DetailSchema.safeParse(r.data);
+    if (!p.success) throw invalidResponse();
+    return summaryOf(p.data);
+  }
+
+  /** 최신 팀 설정. 아직 설정이 없으면 null. */
+  async config(teamId: string): Promise<TeamConfigSnapshot | null> {
+    const t = await this.info(teamId);
+    if (t.configVersion < 1) return null;
+    const r = await this.send('GET', `/workspaces/${seg(teamId)}/config`);
+    if (r.status !== 200) throw teamError(r, 'config');
+    const snap = parseSnapshot(r.data);
+    if (!snap) throw invalidResponse();
+    return snap;
+  }
+
+  /** 팀 설정을 새 버전으로 저장한다(팀장). baseVersion이 최신이 아니면 서버가 409로 거절한다. */
+  async saveConfig(teamId: string, baseVersion: number, config: TeamConfig, summary: string): Promise<{ version: number }> {
+    if (!Number.isInteger(baseVersion) || baseVersion < 0) throw badInput('설정 버전이 올바르지 않아요.');
+    const c = TeamConfigSchema.safeParse(config);
+    if (!c.success) throw badInput(configProblem(c.error));
+    // eslint-disable-next-line no-control-regex
+    const s = typeof summary === 'string' ? summary.replace(/[\x00-\x1f\x7f]/g, ' ').trim() : '';
+    if (Array.from(s).length > SUMMARY_MAX) throw badInput(`변경 내용은 ${SUMMARY_MAX}자까지 쓸 수 있어요.`);
+    const r = await this.send('PUT', `/workspaces/${seg(teamId)}/config`, { baseVersion, config: c.data, summary: s });
+    if (r.status !== 200 && r.status !== 201) throw teamError(r, 'config-save');
+    const p = z.object({ version: z.number().int().min(1) }).safeParse(r.data);
+    if (!p.success) throw invalidResponse();
+    return { version: p.data.version };
+  }
+
+  /** 내가 적용한 설정 버전과 준비 단계를 팀장 화면에 알린다(§1.6). 정해진 값만 보낸다. */
+  async reportSync(teamId: string, appliedVersion: number, onboarding: TeamOnboarding): Promise<void> {
+    if (!Number.isInteger(appliedVersion) || appliedVersion < 0) throw badInput('적용한 설정 버전이 올바르지 않아요.');
+    const o = OnboardingOut.safeParse(onboarding);
+    if (!o.success) throw badInput('준비 상태 형식이 올바르지 않아요.');
+    const r = await this.send('PUT', `/workspaces/${seg(teamId)}/members/me/sync`, { appliedVersion, onboarding: o.data });
+    if (r.status !== 204 && r.status !== 200) throw teamError(r, 'sync');
   }
 
   async members(teamId: string): Promise<TeamMembers> {
@@ -169,7 +412,17 @@ export class TeamService {
     const p = z.array(MemberSchema).max(1000).safeParse(r.data);
     if (!p.success) throw invalidResponse();
     const me = this.auth.userId;
-    return { visible: true, members: p.data.map((m) => ({ userId: m.userId, displayName: m.displayName, role: m.role as Role, isMe: m.userId === me })) };
+    return {
+      visible: true,
+      members: p.data.map((m) => ({
+        userId: m.userId,
+        displayName: m.displayName,
+        role: m.role as Role,
+        isMe: m.userId === me,
+        appliedVersion: m.appliedVersion,
+        onboarding: m.onboarding,
+      })),
+    };
   }
 
   async invites(teamId: string): Promise<TeamPendingInvite[]> {
@@ -218,11 +471,11 @@ export class TeamService {
     try {
       const d = await this.send('GET', `/workspaces/${seg(w.id)}`);
       const dp = DetailSchema.safeParse(d.data);
-      if (d.status === 200 && dp.success) return { id: dp.data.id, name: dp.data.name, type: dp.data.type, myRole: dp.data.myRole };
+      if (d.status === 200 && dp.success) return summaryOf(dp.data);
     } catch {
       /* 아래 기본값으로 */
     }
-    return { id: w.id, name: w.name, type: w.type, myRole: 'MEMBER' };
+    return summaryOf({ ...w, myRole: 'MEMBER' });
   }
 
   async leave(teamId: string): Promise<void> {

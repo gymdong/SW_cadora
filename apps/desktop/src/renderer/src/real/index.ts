@@ -14,6 +14,12 @@ import { Terminal, type ITerminalOptions } from '@xterm/xterm';
 import type {
   AgentRunInfo,
   AuthStatus,
+  CalendarInput,
+  CalendarItem,
+  CalendarPatch,
+  TeamConfig,
+  TeamConfigSnapshot,
+  TeamOnboarding,
   CadoraBridge,
   CreateWorkspaceInput,
   DownloadDone,
@@ -64,9 +70,22 @@ export interface TeamView {
   detailLoading: Record<string, boolean>;
 }
 
+/** 팀 설정(공유 층) 캐시. loaded: 한 번이라도 읽어 봤는지(설정이 없으면 snap이 null). */
+export interface TeamConfigView {
+  snap: TeamConfigSnapshot | null;
+  loading: boolean;
+  error: string | null;
+  loaded: boolean;
+}
+
 export interface RealState {
   auth: AuthView;
   teams: TeamView;
+  teamConfigs: Record<string, TeamConfigView>;
+  /** 저장소를 받는 중인 팀 id */
+  cloning: string | null;
+  /** 캘린더 항목(처음 열 때 읽는다) */
+  calendar: CalendarItem[] | null;
   available: boolean;
   info: RuntimeInfo | null;
   workspaces: LocalWorkspaceView[];
@@ -107,6 +126,9 @@ const emptyTeams = (): TeamView => ({ owner: null, list: null, loading: false, e
 const state: RealState = {
   auth: { status: 'checking', me: null, pending: null, message: null, busy: false, skipped: loadSkip() },
   teams: emptyTeams(),
+  teamConfigs: {},
+  cloning: null,
+  calendar: null,
   available: hasFullApi,
   info: null,
   workspaces: [],
@@ -299,7 +321,7 @@ async function refreshMe(): Promise<void> {
   try {
     const me = await api.team.me();
     A.me = me;
-    if (!me || (state.teams.owner && state.teams.owner !== me.id)) state.teams = emptyTeams();
+    if (!me || (state.teams.owner && state.teams.owner !== me.id)) resetTeams();
     if (me) {
       A.status = 'authenticated';
       A.message = null;
@@ -314,7 +336,7 @@ async function refreshMe(): Promise<void> {
     A.me = null;
     A.status = 'offline';
     A.message = errText(err);
-    state.teams = emptyTeams();
+    resetTeams();
   }
   changed();
 }
@@ -322,6 +344,11 @@ async function refreshMe(): Promise<void> {
 // ───────────── 팀(팀 서버) ─────────────
 /** 지금 로그인한 계정 id. 팀 응답이 오는 사이 계정이 바뀌면 그 응답은 버린다. */
 const teamOwner = () => state.auth.me?.id ?? null;
+
+function resetTeams(): void {
+  state.teams = emptyTeams();
+  state.teamConfigs = {};
+}
 
 /** 팀 목록·팀별 상세를 마지막으로 요청한 번호. 늦게 온 앞 요청의 응답이 새 응답을 덮지 않게 한다. */
 let teamListSeq = 0;
@@ -385,7 +412,7 @@ async function loadTeams(): Promise<void> {
   if (!api) return;
   const owner = teamOwner();
   if (!owner) return;
-  if (state.teams.owner !== owner) state.teams = emptyTeams();
+  if (state.teams.owner !== owner) resetTeams();
   const T = state.teams;
   const seq = ++teamListSeq;
   const current = () => teamOwner() === owner && state.teams === T && teamListSeq === seq;
@@ -408,6 +435,210 @@ async function loadTeams(): Promise<void> {
   }
   if (T.sel && current()) await loadTeamDetail(T.sel, true);
 }
+
+// ───────────── 팀 워크스페이스(팀 설정 · 준비 단계 · 이 PC 폴더 연결) ─────────────
+// 팀과는 설정과 준비 상태(정해진 값)만 주고받는다. 폴더 경로 · 탭 · 터미널 · 명령 출력은 이 PC에만 둔다.
+const NO_API = { ok: false as const, error: '앱 기능을 쓸 수 없어요.' };
+const EMPTY_CONFIG = (): TeamConfig => ({ repo: null, scripts: [], pinnedTabs: [], materials: [], services: [], aiRules: null, secrets: [], watch: { extraIgnore: [] } });
+/** 이 PC 워크스페이스 이름은 40자까지다. */
+const localName = (n: string) => Array.from(n.trim()).slice(0, 40).join('') || '팀 워크스페이스';
+const linkedWs = (teamId: string) => state.workspaces.find((w) => w.team?.id === teamId);
+
+async function loadTeamConfig(teamId: string): Promise<TeamConfigSnapshot | null> {
+  if (!api) return null;
+  const owner = teamOwner();
+  const prev = state.teamConfigs[teamId];
+  state.teamConfigs[teamId] = { snap: prev?.snap ?? null, loading: true, error: null, loaded: prev?.loaded ?? false };
+  changed();
+  try {
+    const snap = await api.team.config(teamId);
+    if (teamOwner() !== owner) return null;
+    state.teamConfigs[teamId] = { snap, loading: false, error: null, loaded: true };
+    return snap;
+  } catch (err) {
+    if (teamOwner() === owner) state.teamConfigs[teamId] = { snap: prev?.snap ?? null, loading: false, error: errText(err), loaded: true };
+    return null;
+  } finally {
+    changed();
+  }
+}
+
+/** 팀장 화면의 "설정 반영 · 준비 단계"에 보일 값. */
+function onboardingOf(ws: LocalWorkspaceView, snap: TeamConfigSnapshot | null): TeamOnboarding {
+  const link = ws.team;
+  const services = snap && link && snap.version === link.appliedVersion ? snap.config.services.map((s) => ({ id: s.id, done: !!link.services[s.id] })) : [];
+  const steps: TeamOnboarding['steps'] = [{ id: 'clone', status: link?.cloned ? 'done' : 'skipped' }];
+  if (services.length) steps.push({ id: 'services', status: services.every((s) => s.done) ? 'done' : 'pending' });
+  return { steps, services };
+}
+async function reportTeam(ws: LocalWorkspaceView): Promise<void> {
+  if (!api || !ws.team) return;
+  try {
+    await api.team.reportSync(ws.team.id, ws.team.appliedVersion, onboardingOf(ws, state.teamConfigs[ws.team.id]?.snap ?? null));
+  } catch {
+    /* 팀장 화면에 보일 정보라 실패해도 작업은 계속한다(다음 적용 · 체크 때 다시 보낸다) */
+  }
+}
+/** 팀 고정 탭을 이 워크스페이스 전용 브라우저에 연다(이미 열린 주소는 건너뛴다. 주소는 main이 다시 검사한다). */
+async function openPinned(wsId: string, snap: TeamConfigSnapshot | null): Promise<void> {
+  if (!api || !snap) return;
+  const open = new Set((state.tabs[wsId]?.tabs ?? []).map((t) => t.url));
+  for (const t of snap.config.pinnedTabs.slice(0, 10)) if (!open.has(t.url)) await api.browser.openTab(wsId, t.url).catch(() => undefined);
+}
+
+const team = {
+  teamConfig: (teamId: string): TeamConfigView | null => state.teamConfigs[teamId] ?? null,
+  loadTeamConfig,
+  linkedWs,
+  emptyConfig: EMPTY_CONFIG,
+  /** 팀 서버에 팀을 만들고(내가 팀장) 이 PC에 연결된 워크스페이스를 만든다. */
+  async createTeamWorkspace(input: { name: string; type: TeamType; folder: string | null; repoUrl: string; branch: string }) {
+    if (!api) return NO_API;
+    return attempt(
+      (async () => {
+        const repoUrl = input.repoUrl.trim();
+        const config = repoUrl ? { ...EMPTY_CONFIG(), repo: { url: repoUrl, baseBranch: input.branch.trim() || 'main' } } : null;
+        const t = await api.team.createTeam(input.name, input.type, config);
+        let ws: LocalWorkspaceView;
+        try {
+          ws = await api.workspace.create({ name: localName(t.name), type: '팀 프로젝트', ...(input.folder ? { localPath: input.folder } : {}), team: { id: t.id, appliedVersion: t.configVersion } });
+        } catch (err) {
+          await loadTeams();
+          throw new Error(`팀은 만들었지만 이 PC 폴더를 준비하지 못했어요(${errText(err)}) 사이드바의 팀 워크스페이스에서 다시 준비하세요.`, { cause: err });
+        }
+        await loadTeams();
+        if (t.configVersion) await loadTeamConfig(t.id);
+        void reportTeam(ws);
+        return ws;
+      })(),
+    );
+  },
+  /** 이 PC에 아직 없는 팀 워크스페이스를 준비한다: 저장소 받기(clone) · 이미 있는 폴더(folder) · 새 빈 폴더(new). */
+  async connectTeam(teamId: string, mode: 'clone' | 'folder' | 'new', folder: string | null) {
+    if (!api) return NO_API;
+    return attempt(
+      (async () => {
+        const t = state.teams.list?.find((x) => x.id === teamId);
+        if (!t) throw new Error('팀을 찾지 못했어요. 팀 목록을 새로 고쳐 주세요.');
+        const snap = await loadTeamConfig(teamId);
+        let localPath: string | null = mode === 'folder' ? folder : null;
+        let cloned = false;
+        if (mode === 'clone') {
+          state.cloning = teamId;
+          changed();
+          try {
+            localPath = (await api.team.cloneRepo(teamId, folder)).path;
+            cloned = true;
+          } finally {
+            state.cloning = null;
+            changed();
+          }
+        }
+        const ws = await api.workspace.create({
+          name: localName(t.name),
+          type: '팀 프로젝트',
+          ...(localPath ? { localPath } : {}),
+          team: { id: teamId, appliedVersion: snap?.version ?? 0, cloned },
+        });
+        await openPinned(ws.id, snap);
+        void reportTeam(ws);
+        return ws;
+      })(),
+    );
+  },
+  /** 이미 있는 개인 워크스페이스를 팀 워크스페이스로 바꾼다(설정은 따로 "적용"한다). */
+  async linkWorkspace(wsId: string, teamId: string) {
+    if (!api) return NO_API;
+    return attempt(
+      (async () => {
+        const ws = await api.workspace.linkTeam(wsId, { teamId, appliedVersion: 0 });
+        await loadTeamConfig(teamId);
+        void reportTeam(ws);
+        return ws;
+      })(),
+    );
+  },
+  unlinkWorkspace: (wsId: string) => (api ? ok(api.workspace.linkTeam(wsId, null)) : Promise.resolve(undefined)),
+  /** 최신 팀 설정을 적용한다: 새 고정 탭을 열고 적용 버전을 저장 · 보고한다. */
+  async applyTeamConfig(wsId: string) {
+    if (!api) return NO_API;
+    return attempt(
+      (async () => {
+        const ws = state.workspaces.find((w) => w.id === wsId);
+        if (!ws?.team) throw new Error('팀 워크스페이스가 아니에요.');
+        const snap = await loadTeamConfig(ws.team.id);
+        if (!snap) throw new Error(state.teamConfigs[ws.team.id]?.error ?? '팀 설정이 아직 없어요.');
+        await openPinned(wsId, snap);
+        const next = await api.workspace.setTeamProgress(wsId, { appliedVersion: snap.version });
+        void reportTeam(next);
+        return snap.version;
+      })(),
+    );
+  },
+  async setTeamService(wsId: string, serviceId: string, done: boolean) {
+    if (!api) return;
+    const next = await guard(api.workspace.setTeamProgress(wsId, { serviceId, done }));
+    if (next) void reportTeam(next);
+  },
+  /** 사용자가 확인한 팀 스크립트 명령을 이 워크스페이스의 새 터미널에서 실행한다. */
+  async runTeamScript(wsId: string, command: string): Promise<boolean> {
+    if (!api) return false;
+    const done = await guard(
+      (async () => {
+        await syncTermSize(true);
+        const t = await api.terminal.open(wsId);
+        state.activeTerm[wsId] = t.termId;
+        changed();
+        await new Promise((r) => setTimeout(r, 700)); // 셸이 뜰 틈
+        api.terminal.write(t.termId, `${command}\r`);
+        return true;
+      })(),
+    );
+    return done === true;
+  },
+  writeAiRules: (wsId: string, version: number, overwrite: boolean) => (api ? attempt(api.team.writeAiRules(wsId, version, overwrite)) : Promise.resolve(NO_API)),
+  async saveTeamConfig(teamId: string, baseVersion: number, config: TeamConfig, summary: string) {
+    if (!api) return NO_API;
+    const r = await attempt(api.team.saveConfig(teamId, baseVersion, config, summary));
+    if (r.ok) {
+      await loadTeamConfig(teamId);
+      await loadTeams();
+      // 팀장 자신의 팀 워크스페이스에도 바로 적용한다(새 고정 탭 열기 · 반영 보고)
+      const ws = linkedWs(teamId);
+      if (ws) await team.applyTeamConfig(ws.id);
+    }
+    return r;
+  },
+  cancelClone: () => (api ? guard(api.team.cancelClone()) : Promise.resolve(undefined)),
+
+  // 캘린더(이 PC에만 저장)
+  async loadCalendar() {
+    if (!api) return;
+    const list = await guard(api.calendar.list());
+    if (list) state.calendar = list;
+    changed();
+  },
+  async addCalendar(input: CalendarInput) {
+    if (!api) return NO_API;
+    const r = await attempt(api.calendar.add(input));
+    if (r.ok) await team.loadCalendar();
+    return r;
+  },
+  async updateCalendar(id: string, patch: CalendarPatch) {
+    if (!api) return undefined;
+    const c = await guard(api.calendar.update(id, patch));
+    if (c && state.calendar) state.calendar = state.calendar.map((x) => (x.id === id ? c : x));
+    changed();
+    return c;
+  },
+  async removeCalendar(id: string) {
+    if (!api) return undefined;
+    const done = await ok(api.calendar.remove(id));
+    if (done && state.calendar) state.calendar = state.calendar.filter((x) => x.id !== id);
+    changed();
+    return done;
+  },
+};
 
 // ───────────── 초기화와 이벤트 ─────────────
 async function loadWorkspace(wsId: string): Promise<void> {
@@ -489,7 +720,7 @@ if (api && hasFullApi) {
     }
     else if (status !== 'pending') {
       A.me = null;
-      state.teams = emptyTeams();
+      resetTeams();
     }
     changed();
   });
@@ -513,6 +744,10 @@ if (api && hasFullApi) {
     }
   };
   void init(0);
+  // 팀 목록(설정 버전 포함)을 1분마다 다시 읽는다. 팀장이 설정을 바꾸면 팀원의 팀 워크스페이스에 "새 팀 설정"이 보인다.
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && teamOwner() && state.teams.list !== null && !state.teams.loading) void loadTeams();
+  }, 60_000);
 }
 
 // ───────────── 크기 조절 ─────────────
@@ -897,7 +1132,7 @@ const real = {
     const done = await ok(api.team.logout());
     state.auth.me = null;
     state.auth.status = 'logged_out';
-    state.teams = emptyTeams();
+    resetTeams();
     changed();
     return done;
   },
@@ -948,6 +1183,7 @@ const real = {
     }
     return r;
   },
+  ...team,
   async leaveTeam(teamId: string) {
     if (!api) return undefined;
     const done = await ok(api.team.leaveTeam(teamId));
