@@ -21,6 +21,9 @@ const EVENTS: readonly CadoraEventName[] = [
   'file:changed',
   'team:authChanged',
   'browser:shortcut',
+  'team:live',
+  'team:alert',
+  'team:openActivity',
 ];
 
 const call = <T>(channel: string, ...args: unknown[]) =>
@@ -116,6 +119,12 @@ const bridge: CadoraBridge = {
     cloneRepo: (teamId, parentDir) => call('team:cloneRepo', teamId, parentDir),
     cancelClone: () => call('team:cancelClone'),
     writeAiRules: (wsId, version, overwrite) => call('team:writeAiRules', wsId, version, overwrite),
+    live: () => call('team:live'),
+    alertAction: (alertId, action) => call('team:alertAction', alertId, action),
+    alertNotifyAgent: (alertId) => call('team:alertNotifyAgent', alertId),
+    alertFeedback: (alertId, useful) => call('team:alertFeedback', alertId, useful),
+    alertEvidence: (alertId) => call('team:alertEvidence', alertId),
+    setShareTaskTitle: (teamId, share) => call('team:setShareTaskTitle', teamId, share),
   },
   calendar: {
     list: () => call('calendar:list'),

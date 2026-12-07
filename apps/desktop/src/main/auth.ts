@@ -309,6 +309,28 @@ export class AuthService {
   }
 
   /** 로그인한 내 계정 id(팀 나가기 등에 쓴다). 로그인하지 않았으면 null. */
+  /** 로그인 세션 번호(로그아웃 · 다른 계정으로 로그인하면 바뀐다). */
+  get session(): number {
+    return this.sessionGen;
+  }
+
+  /**
+   * 실시간 연결(team-live)에 쓸 access token. stale을 주면 그 토큰이 아직 쓰이는 중일 때만 갱신한다(4001로 끊긴 뒤).
+   * 로그인하지 않았거나 갱신하지 못하면 null. 토큰은 메모리에만 있다(기록하지 않는다).
+   */
+  async socketToken(stale?: string): Promise<{ token: string; session: number; base: string } | null> {
+    if (this.restoring) await this.restoring;
+    const base = this.deps.server().url;
+    if (this.statusValue !== 'authenticated' || !base) return null;
+    const session = this.sessionGen;
+    if (!this.access || (stale !== undefined && this.access === stale)) {
+      const r = await this.refresh().catch(() => 'invalid' as const);
+      if (r !== 'ok') return null;
+    }
+    if (session !== this.sessionGen || !this.access || this.statusValue !== 'authenticated') return null;
+    return { token: this.access, session, base };
+  }
+
   get userId(): string | null {
     return this.statusValue === 'authenticated' && this.meValue ? this.meValue.id : null;
   }

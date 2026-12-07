@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, net, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, net, Notification, session, shell } from 'electron';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { AgentManager, fileRunStore } from './agents';
@@ -19,6 +19,8 @@ import { fixPathFromLoginShell } from './shell-path';
 import { TerminalManager } from './terminals';
 import { ProjectWatcher } from './watcher';
 import { WorkspaceManager } from './workspaces';
+import { TeamLive } from './team-live';
+import { readBranch } from './watcher';
 import { RepoCloner } from './team-setup';
 import { CalendarStore } from './calendar';
 
@@ -126,6 +128,9 @@ app.on('select-client-certificate', (event, _contents, _url, _list, callback) =>
 let cleanup: (() => Promise<void>) | null = null;
 let quitting = false;
 
+// Windows 알림(토스트)은 설치 프로그램이 만든 바로 가기와 같은 앱 ID여야 보인다(electron-builder appId).
+if (process.platform === 'win32') app.setAppUserModelId('io.github.gymdong.cadora');
+
 void app.whenReady().then(async () => {
   // macOS: Finder로 켠 앱은 최소 PATH만 받아 claude·node를 못 찾는다. 로그인 셸의 PATH만 읽어 보충한다(shell-path.ts).
   // 창은 기다리지 않고 띄운다. 에이전트(claude) 찾기만 PATH를 읽은 뒤에 하고, 런타임 정보·에이전트 실행은 그것을 기다린다.
@@ -201,7 +206,7 @@ void app.whenReady().then(async () => {
     fileRunStore(join(herdrData, 'runs.json')),
   );
   // 지난번에 띄운 Herdr 에이전트를 이어서 보여 준다(Cadora를 닫아도 계속 돈다).
-  void agents.restore().catch(() => undefined);
+  const restored = agents.restore().catch(() => undefined);
   void pathReady.then(() => agents.detect());
   for (const w of workspaces.all()) void watcher.watch(w.id, w.localPath, w.downloadDir).catch(() => undefined);
 
@@ -215,16 +220,68 @@ void app.whenReady().then(async () => {
   });
   await backend.start().catch(() => undefined);
   const store = authStore(join(app.getPath('userData'), 'auth.json'));
+  let live: TeamLive | null = null;
   const auth = new AuthService({
     server: () => backend.server(),
     loadRefreshToken: () => store.load(),
     saveRefreshToken: (token) => store.save(token),
     openExternal: (url) => shell.openExternal(url),
-    onStatus: (status, message) => emit('team:authChanged', message ? { status, message } : { status }),
+    onStatus: (status, message) => {
+      emit('team:authChanged', message ? { status, message } : { status });
+      live?.authChanged();
+    },
     // Chromium 네트워크: 시스템 프록시·Windows 인증서 저장소를 따른다(Node fetch는 둘 다 모른다).
     fetch: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
   });
   void auth.init();
+
+  // 팀 실시간(API.md §2): 팀원 접속 상태 · 실행 · 활동 · 충돌 알림. 팀 워크스페이스와 연결된 이 PC 워크스페이스의
+  // 에이전트 실행 상태와 파일 변경 메타데이터만 보낸다(team-live 머리말 참고).
+  const teamLive = new TeamLive({
+    auth: {
+      get session() {
+        return auth.session;
+      },
+      get status() {
+        return auth.status;
+      },
+      get userId() {
+        return auth.userId;
+      },
+      socketToken: (stale) => auth.socketToken(stale),
+      api: (method, path, body) => auth.api(method, path, body),
+    },
+    enabled: () => backend.server().state === 'remote',
+    teams: async () => (await auth.me().catch(() => null))?.workspaces ?? [],
+    teamOfWorkspace: (wsId) => (workspaces.has(wsId) ? (workspaces.get(wsId).team?.id ?? null) : null),
+    localRuns: () => agents.all().map((r) => ({ runId: r.runId, wsId: r.wsId, taskTitle: r.taskTitle, status: r.status, observe: r.observe, termId: r.termId })),
+    localReady: () => restored,
+    branchOf: (wsId) => (workspaces.has(wsId) ? readBranch(workspaces.get(wsId).localPath) : '-'),
+    version: app.getVersion(),
+    os: process.platform,
+    onState: (snapshot) => emit('team:live', snapshot),
+    onAlert: (alert, team, from) => {
+      emit('team:alert', { teamId: team.id, teamName: team.name, from, alert });
+      // 창을 보고 있지 않을 때만 OS 알림(누르면 활동 화면). 본문은 서버의 정해진 제목 · 팀원 이름 · 상대 경로뿐이다.
+      if (win.isDestroyed() || win.isFocused() || !Notification.isSupported()) return;
+      const n = new Notification({ title: `Cadora · ${team.name}`, body: `${from} 님 — ${alert.title}${alert.file ? ` · ${alert.file}` : ''}` });
+      n.on('click', () => {
+        if (win.isDestroyed()) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        emit('team:openActivity', { teamId: team.id });
+      });
+      n.show();
+    },
+    log: (msg) => console.warn(msg),
+  });
+  live = teamLive;
+  agents.onChange((r) => teamLive.onLocalRun({ runId: r.runId, wsId: r.wsId, taskTitle: r.taskTitle, status: r.status, observe: r.observe, termId: r.termId }));
+  watcher.onChange((c) => teamLive.onLocalFile({ wsId: c.wsId, relativePath: c.relativePath, changeType: c.changeType, source: c.source, branch: c.branch, ...(c.runId ? { runId: c.runId } : {}) }));
+  win.on('focus', () => teamLive.setFocus(true));
+  win.on('blur', () => teamLive.setFocus(false));
+  teamLive.start();
 
   registerIpc({
     win,
@@ -239,6 +296,7 @@ void app.whenReady().then(async () => {
     team: new TeamService(auth, () => backend.server().state === 'remote'),
     cloner: repoCloner,
     calendar: new CalendarStore(join(app.getPath('userData'), 'calendar.json'), (id) => workspaces.has(id)),
+    live: teamLive,
     apps: new AppLauncher(),
     profileRoot,
     isAppUrl: (url) => isAppSenderUrl(url, devServerUrl, rendererFileUrl),
@@ -249,6 +307,7 @@ void app.whenReady().then(async () => {
     // Herdr 서버·에이전트는 끄지 않는다(FR-04). 구독만 끊고 실행 목록을 저장한다. 시작 중인 실행은 (최대 3초) 기다렸다가
     // 저장하는데, 그동안 터미널 정리도 함께 진행한다(전체 제한 5초 안에).
     const agentsDone = agents.dispose().catch(() => undefined); // 기다리는 동안 실패해도 처리되지 않은 거부가 되지 않게
+    teamLive.dispose();
     auth.dispose();
     await backend.stop();
     browser.flush();

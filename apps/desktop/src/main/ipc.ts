@@ -21,6 +21,9 @@ import { baseEnv, withWorkspaceEnv } from './env';
 import type { ProjectWatcher } from './watcher';
 import { WORKSPACE_TYPES, defaultWorkspaceRoot, type WorkspaceManager } from './workspaces';
 import type { RuntimeInfo, TeamConfig, TeamOnboarding } from '../shared/bridge';
+import type { TeamLive } from './team-live';
+import { agentNotice } from './team-notify';
+import { agentRunUuid } from './team-protocol';
 
 const Id = (prefix: string) => z.string().regex(new RegExp(`^${prefix}_[a-f0-9]{12}$`));
 const WsId = Id('ws');
@@ -54,6 +57,7 @@ export interface Services {
   team: TeamService;
   cloner: RepoCloner;
   calendar: CalendarStore;
+  live: TeamLive;
   apps: AppLauncher;
   profileRoot: string;
   isAppUrl: (url: string) => boolean;
@@ -134,10 +138,36 @@ export function registerIpc(s: Services): void {
   const ServerId = z.string().regex(SERVER_ID);
   const InviteInput = z.string().min(1).max(INVITE_INPUT_MAX);
   handle('team:teams', z.tuple([]), () => s.team.list());
+  // 팀 목록이 바뀌는 호출 뒤에는 실시간 연결을 새 팀 목록으로 다시 맺는다.
+  const relink = async <T>(p: Promise<T>): Promise<T> => {
+    const r = await p;
+    s.live.refresh();
+    return r;
+  };
+  handle('team:live', z.tuple([]), () => s.live.snapshot());
+  handle('team:alertAction', z.tuple([ServerId, z.enum(['dismiss', 'handled'])]), ([id, action]) => s.live.alertAction(id, action));
+  handle('team:alertFeedback', z.tuple([ServerId, z.boolean()]), ([id, useful]) => s.live.alertFeedback(id, useful));
+  handle('team:alertEvidence', z.tuple([ServerId]), ([id]) => s.live.alertEvidence(id));
+  handle('team:setShareTaskTitle', z.tuple([ServerId, z.boolean()]), ([id, share]) => s.live.setShareTaskTitle(id, share));
+  handle('team:alertNotifyAgent', z.tuple([ServerId]), async ([id]) => {
+    const info = s.live.alertInfo(id);
+    if (!info) return { ok: false, reason: 'not_found' };
+    // 이 팀과 연결된 워크스페이스에서 돌고 있고 터미널이 살아 있는 내 실행(알림이 가리키는 실행이 있으면 그것)
+    const runs = s.agents
+      .all()
+      .filter((r) => s.workspaces.has(r.wsId) && s.workspaces.get(r.wsId).team?.id === info.teamId && !['stopped', 'exited'].includes(r.status))
+      .filter((r) => !!r.termId && !!s.terminals.get(r.termId)?.alive)
+      .sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt));
+    const run = runs.find((r) => info.alert.myRunId && agentRunUuid(info.teamId, r.runId) === info.alert.myRunId) ?? runs[0];
+    if (!run || !run.termId) return { ok: false, reason: 'no_agent' };
+    s.terminals.write(run.termId, agentNotice(info.alert, info.from));
+    const marked = await s.live.alertAction(id, 'notified').catch(() => false);
+    return marked ? { ok: true } : { ok: false, reason: 'failed' };
+  });
   // 팀 설정 내용은 TeamService가 자세히 검사한다(어느 줄이 틀렸는지 안내). 여기서는 모양과 크기만 본다.
   const ConfigArg = z.object({}).passthrough();
   handle('team:createTeam', z.tuple([z.string().min(1).max(400), z.enum(TEAM_TYPES), ConfigArg.nullable().optional()]), ([name, type, config]) =>
-    s.team.create(name, type, (config ?? null) as TeamConfig | null),
+    relink(s.team.create(name, type, (config ?? null) as TeamConfig | null)),
   );
   handle('team:teamInfo', z.tuple([ServerId]), ([id]) => s.team.info(id));
   handle('team:config', z.tuple([ServerId]), ([id]) => s.team.config(id));
@@ -207,10 +237,10 @@ export function registerIpc(s: Services): void {
   );
   handle('team:revokeInvite', z.tuple([ServerId]), ([inviteId]) => s.team.revokeInvite(inviteId));
   handle('team:previewInvite', z.tuple([InviteInput]), ([code]) => s.team.preview(code));
-  handle('team:acceptInvite', z.tuple([InviteInput]), ([code]) => s.team.accept(code));
-  handle('team:leaveTeam', z.tuple([ServerId]), ([id]) => s.team.leave(id));
-  handle('team:removeMember', z.tuple([ServerId, ServerId]), ([id, userId]) => s.team.removeMember(id, userId));
-  handle('team:deleteTeam', z.tuple([ServerId]), ([id]) => s.team.remove(id));
+  handle('team:acceptInvite', z.tuple([InviteInput]), ([code]) => relink(s.team.accept(code)));
+  handle('team:leaveTeam', z.tuple([ServerId]), ([id]) => relink(s.team.leave(id)));
+  handle('team:removeMember', z.tuple([ServerId, ServerId]), ([id, userId]) => relink(s.team.removeMember(id, userId)));
+  handle('team:deleteTeam', z.tuple([ServerId]), ([id]) => relink(s.team.remove(id)));
 
   // 워크스페이스
   handle('workspace:list', z.tuple([]), () => s.workspaces.list());

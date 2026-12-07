@@ -786,16 +786,17 @@
   }
 
   const REAL_VIEWS = [['home', '작업공간', 'home'], ['team', '팀', 'graph'], ['activity', '활동', 'activity'], ['cal', '캘린더', 'cal']];
-  function realShellHTML(side, pane) {
+  function realShellHTML(side, pane, dark) {
     const me = realMe();
-    const nav = REAL_VIEWS.map(([id, label, icon]) => `<button class="nav ${ui.view === id ? 'on' : ''}" data-act="real-view" data-v="${id}"><span class="ic">${ico(icon)}</span>${label}</button>`).join('');
+    const unread = liveUnread();
+    const nav = REAL_VIEWS.map(([id, label, icon]) => `<button class="nav ${ui.view === id ? 'on' : ''}" data-act="real-view" data-v="${id}"><span class="ic">${ico(icon)}</span>${label}${id === 'activity' && unread ? `<span class="badge">${unread}</span>` : ''}</button>`).join('');
     return `<div class="win ${focusOn() ? 'web-focus' : ''}" data-real-shell>
       <header class="top"><span class="brand">CADORA</span><div></div>
-        <div class="top-r"><button class="btn sm rplan-btn" data-act="real-plans-open" title="개인 · 팀 · 비즈니스 요금제">요금제</button>${me ? `<span class="top-user">${esc(me.displayName)}</span>` : '<button class="btn sm" data-act="real-login-from-app">로그인</button>'}</div></header>
+        <div class="top-r">${liveConnHTML()}<button class="btn sm rplan-btn" data-act="real-plans-open" title="개인 · 팀 · 비즈니스 요금제">요금제</button>${me ? `<span class="top-user">${esc(me.displayName)}</span>` : '<button class="btn sm" data-act="real-login-from-app">로그인</button>'}</div></header>
       <div class="body"><nav class="rail">${nav}
         <button class="me" data-act="menu" data-m="real-account" title="계정">${realAvatar(me, 34)}</button>
         <div class="me-label">${me ? esc(me.displayName) : '로그인 안 함'}</div></nav>
-        <div class="frame"><aside class="side">${side}</aside>${splitHTML('side', 'vertical', '사이드바 너비')}<main class="pane">${pane}</main></div></div></div>`;
+        <div class="frame"><aside class="side">${side}</aside>${splitHTML('side', 'vertical', '사이드바 너비')}<main class="pane ${dark ? 'dark' : ''}">${pane}</main></div></div></div>`;
   }
   // 크기 조절 경계(real/index.ts가 끌기·키보드·두 번 클릭을 처리한다).
   const splitHTML = (kind, orient, label) => `<div class="rsplit rsplit-${kind}" data-split="${kind}" role="separator" aria-orientation="${orient}" tabindex="0" aria-label="${label} 조절" title="끌어서 ${label} 조절 · 두 번 클릭하면 기본 크기"></div>`;
@@ -896,7 +897,7 @@
     const head = `<div class="h-head">
       <div class="grow"><h1>${esc(t.name)} <span class="tagk">${esc(teamTypeLabel(t.type))}</span></h1>
         <div class="chips"><span class="chip ok"><i></i>내 역할: ${roleLabel(t.myRole)}</span>${M && M.visible ? `<span class="chip">팀원 ${M.members.length}명</span>` : ''}</div></div>
-      <div class="acts">
+      <div class="acts">${liveTeam() ? teamTabs() : ''}
         ${leader ? `<button class="btn primary" data-act="real-team-invite-open">${ico('plus', 15)}초대 만들기</button><button class="btn" data-act="real-team-config-open">팀 설정 편집</button>` : ''}
         <button class="btn" data-act="real-team-refresh" ${busy ? 'disabled' : ''} title="팀 서버에서 다시 읽어요">새로 고침</button>
         <button class="btn" data-act="real-team-leave-open" ${lastLeader ? 'disabled title="팀의 마지막 팀장은 나갈 수 없어요. 팀을 없애려면 팀 삭제를 쓰세요."' : ''}>나가기</button>
@@ -925,7 +926,323 @@
     const empty = !on ? '팀 서버에 로그인하면 보여요.' : T.list === null ? (T.error ? '불러오지 못했어요.' : '불러오는 중…') : '아직 없어요.';
     return `${realSideHead('팀')}<div class="s-sec">내 팀</div>${items || `<div class="rnote" style="padding:2px 18px 6px;color:var(--side-mute)">${empty}</div>`}
       <button class="s-add" data-act="real-teamws-create-open" ${on ? '' : 'disabled'}>${ico('plus', 15)}팀 워크스페이스 만들기</button>
-      <button class="s-add" data-act="real-team-join-open" ${on ? '' : 'disabled'}>초대 코드로 참여</button>`;
+      <button class="s-add" data-act="real-team-join-open" ${on ? '' : 'disabled'}>초대 코드로 참여</button>${liveTeam() ? liveMembersSide(liveTeam()) + liveShareNote(liveTeam()) : ''}`;
+  }
+  // ───────────── 팀 실시간: 접속 상태 · 에이전트 · 활동 · 충돌 알림(API.md §2) ─────────────
+  // main(team-live)이 보낸 R.state.live를 시연 화면과 같은 모양으로 그린다. 팀원이 정한 값(이름 · 제목 · 브랜치 · 경로)은
+  // 모두 esc()로 그리고, 알림 문장은 정해진 틀만 쓴다(서버 message는 쓰지 않는다).
+  const LV = { tab: 'live', filter: 'all', gsel: null, evid: {}, seen: new Set(), team: null };
+  const LIVE_COLORS = ['#56c2e6', '#b18cf2', '#f0a35e', '#4fd08a', '#ff7b9c', '#e3d35b', '#7aa2ff', '#5fd3c4'];
+  const liveColor = id => { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return LIVE_COLORS[h % LIVE_COLORS.length]; };
+  const liveSnap = () => (R && R.state.live) || null;
+  function liveTeam() {
+    const L = liveSnap();
+    if (!L || !L.teams.length || !realMe() || !teamServerOn()) return null;
+    const sel = realTeamSel();
+    const want = LV.team || (sel && sel.id);
+    return L.teams.find(t => t.id === want) || L.teams[0];
+  }
+  const liveMember = (t, uid) => t.members.find(m => m.userId === uid) || null;
+  const liveName = (t, uid) => { const m = liveMember(t, uid); return m ? m.displayName : '팀원'; };
+  const PRESENCE = { active: ['접속 중', 'on'], online: ['접속 중', 'on'], background: ['다른 창', 'bg'], sleep: ['자리 비움', 'bg'], elsewhere: ['다른 기기', 'bg'], offline: ['오프라인', 'off'] };
+  const presenceOf = p => PRESENCE[p] || PRESENCE.offline;
+  const liveAv = (t, uid, size) => { const m = liveMember(t, uid); return `<span class="av" style="background:${liveColor(uid)};width:${size}px;height:${size}px;font-size:${Math.round(size * 0.45)}px">${realInitial(m ? m.displayName : '?')}</span>`; };
+  const toolName = tool => (tool === 'codex' ? 'Codex' : tool === 'claude-code' ? 'Claude Code' : '에이전트');
+  const toolShort = tool => (tool === 'codex' ? 'codex' : tool === 'claude-code' ? 'claude' : 'agent');
+  const CAT = { 'db-schema': ['DB 스키마', true], dependency: ['의존성', true], infra: ['인프라 · 환경', true], test: ['테스트', false], api: ['API', false], ui: ['화면', false], docs: ['문서', false], code: ['코드', false] };
+  const catOf = c => CAT[c] || ['코드', false];
+  const VERB = { added: '추가했어요', modified: '바꿨어요', deleted: '지웠어요' };
+  const AGENT_ST = { working: '작업 중', waiting: '확인 필요', idle: '대기', done: '완료', unknown: '상태 모름' };
+  const liveRunning = r => r.runStatus === 'running';
+  function liveUnread() {
+    const L = liveSnap();
+    if (!L || !realMe()) return 0;
+    let n = 0;
+    for (const t of L.teams) for (const a of t.alerts) if (a.status === 'new' && !LV.seen.has(a.id)) n++;
+    return n;
+  }
+  function liveConnChip(L) {
+    if (!L) return '';
+    if (L.conn === 'live') return '<span class="rlive on"><i></i>실시간 연결됨</span>';
+    if (L.conn === 'connecting') return '<span class="rlive"><i></i>연결 중…</span>';
+    if (L.conn === 'retrying') return '<span class="rlive bad" title="팀 서버와 실시간 연결이 끊겨 다시 연결하는 중이에요"><i></i>다시 연결하는 중</span>';
+    return '<span class="rlive off"><i></i>실시간 꺼짐</span>';
+  }
+  /** 위쪽 막대: 지금 접속한 팀원(실시간 연결 중일 때만) */
+  function liveConnHTML() {
+    const L = liveSnap(), t = liveTeam();
+    if (!L || !t) return '';
+    if (L.conn === 'live') {
+      const on = t.members.filter(m => presenceOf(m.presence)[1] !== 'off');
+      const avs = on.slice(0, 4).map(m => `<span class="pav" style="width:20px;height:20px;background:${liveColor(m.userId)}"></span>`).join('');
+      return `<button class="live" data-act="real-view" data-v="team" title="${esc(t.name)} · 실시간 연결됨">${avs ? `<span class="avs">${avs}</span>` : '<span class="dot"></span>'}${on.length}명 접속</button>`;
+    }
+    if (L.conn === 'connecting') return '<span class="live wait">연결 중…</span>';
+    if (L.conn === 'retrying') return '<span class="live bad" title="팀 서버와 실시간 연결이 끊겨 다시 연결하는 중이에요">다시 연결하는 중</span>';
+    return '';
+  }
+  const teamTabs = () => `<span class="rtabs"><button class="rtab ${LV.tab === 'live' ? 'on' : ''}" data-act="real-team-tab" data-v="live">실시간</button><button class="rtab ${LV.tab === 'manage' ? 'on' : ''}" data-act="real-team-tab" data-v="manage">팀 관리</button></span>`;
+  function liveShareNote(t) {
+    const on = t.shareTaskTitle;
+    const btn = t.role === 'VIEWER' ? '' : `<button class="s-link" data-act="real-share-toggle" data-id="${esc(t.id)}" ${on === null ? 'disabled' : ''}>작업 제목 공유: ${on === null ? '확인 중…' : on ? '켜짐 · 끄기' : '꺼짐 · 켜기'}</button>`;
+    return `<div class="s-note"><b>팀에 공유</b>${on === false ? '' : '작업 제목 · '}브랜치 · 바뀐 파일 경로<br><b>공유 안 함</b>코드 · 프롬프트 원문 · 로그인${on === false ? ' · 작업 제목' : ''}${btn}</div>`;
+  }
+  function liveMembersSide(t) {
+    const me = liveSnap().me;
+    const rows = t.members.map(m => {
+      const [label, cls] = presenceOf(m.presence);
+      const n = t.runs.filter(r => r.userId === m.userId && liveRunning(r)).length;
+      return `<button class="s-item" data-act="real-gsel" data-k="member" data-id="${esc(m.userId)}"><span class="pdot ${cls}" title="${label}"></span><span class="grow ellip">${esc(m.displayName)}${m.userId === me ? ' (나)' : ''}</span><span class="r">${m.role === 'VIEWER' ? '열람자' : n ? `에이전트 ${n}개` : label}</span></button>`;
+    }).join('');
+    return `<div class="s-sec">팀원 · 실시간</div>${rows || '<div class="rnote" style="padding:2px 18px;color:var(--side-mute)">불러오는 중…</div>'}`;
+  }
+  function alertText(t, a) {
+    const who = `<b>${esc(liveName(t, a.fromUserId))}</b>`, f = a.file ? `<code>${esc(a.file)}</code>` : '파일', on = a.branch ? `<code>${esc(a.branch)}</code> 브랜치에서 ` : '';
+    if (a.type === 'db') return `${who} 님이 ${on}DB 스키마 ${f}을(를) 바꿨어요. 내 에이전트가 작업 중이라 겹칠 수 있어요.`;
+    if (a.type === 'dep') return `${who} 님이 ${on}의존성 파일 ${f}을(를) 바꿨어요. 합칠 때 패키지를 다시 설치해야 할 수 있어요.`;
+    if (a.type === 'env') return `${who} 님이 ${on}환경 설정 파일 ${f}을(를) 바꿨어요. 로컬 서버를 다시 시작해야 할 수 있어요.`;
+    return `${who} 님과 비슷한 작업을 하고 있어요. 같은 파일을 고치지 않게 범위를 확인해 보세요.`;
+  }
+  function liveAlertButtons(a) {
+    const b = [];
+    if (a.actions.includes('notify') && a.status !== 'notified') b.push(`<button class="btn primary" data-act="real-alert-notify" data-id="${esc(a.id)}">내 에이전트에게 알려주기</button>`);
+    if (a.actions.includes('restart')) b.push(`<button class="btn" data-act="real-alert-done" data-id="${esc(a.id)}">서버 다시 시작했어요</button>`);
+    if (a.actions.includes('evidence') || a.actions.includes('peek')) b.push(`<button class="btn" data-act="real-alert-evidence" data-id="${esc(a.id)}">${LV.evid[a.id] ? '근거 닫기' : '근거 보기'}</button>`);
+    if (a.actions.includes('dismiss')) b.push(`<button class="btn" data-act="real-alert-dismiss" data-id="${esc(a.id)}">${a.type === 'sim' ? '괜찮아요' : '무시'}</button>`);
+    return b.join('');
+  }
+  function liveEvidenceHTML(t, a) {
+    const ev = LV.evid[a.id];
+    const rows = ev === 'loading' ? '<div class="row"><span class="ld-dot"></span>근거를 읽는 중이에요…</div>'
+      : !Array.isArray(ev) ? '<div class="row">근거를 읽지 못했어요</div>'
+      : ev.map(e => {
+        const what = e.type === 'file_change' ? `<code>${esc(e.relativePath)}</code> · ${esc(e.branch)}` : e.type === 'agent_run' ? `에이전트 시작 · ${esc(e.taskTitle || '비공개 작업')}` : '에이전트 상태';
+        return `<div class="row"><span class="tm">${hm(new Date(e.at))}</span><span>${esc(liveName(t, e.userId))} · ${what}</span></div>`;
+      }).join('');
+    const fb = a.feedback;
+    return `<div class="evid"><div class="why">${esc(a.rule)}</div>${rows}<div class="fp">파일 경로 기반 '가능성' 알림이에요. 작업을 막지 않아요.</div>
+      <div class="btns" style="margin-top:6px">${fb !== null ? `<span class="done">피드백: ${fb ? '유용했어요' : '오탐이에요'}</span>`
+        : `<button class="btn sm" data-act="real-alert-feedback" data-id="${esc(a.id)}" data-v="1">유용했어요</button><button class="btn sm" data-act="real-alert-feedback" data-id="${esc(a.id)}" data-v="0">오탐이에요</button>`}</div></div>`;
+  }
+  /** 피드 이벤트 → 메시지(같은 실행의 'running'은 처음 것만, 상태는 '확인 필요'로 바뀔 때만) */
+  function liveItems(t) {
+    const out = [], started = new Set(), lastSt = {};
+    for (const f of t.feed) {
+      const e = f.event, at = new Date(e.at);
+      if (e.type === 'agent_run') {
+        if (e.status === 'running') { if (!started.has(e.agentRunId)) { started.add(e.agentRunId); out.push({ kind: 'run', at, e }); } }
+        else out.push({ kind: 'end', at, e });
+      } else if (e.type === 'file_change') out.push({ kind: 'file', at, e });
+      else if (e.type === 'agent_status') {
+        if (e.status === 'waiting' && lastSt[e.agentRunId] !== 'waiting') out.push({ kind: 'wait', at, e });
+        lastSt[e.agentRunId] = e.status;
+      }
+    }
+    for (const a of t.alerts) out.push({ kind: 'alert', at: new Date(a.createdAt), a });
+    return out.sort((x, y) => x.at - y.at);
+  }
+  const LIVE_FILTERS = [
+    { id: 'all', label: '전체', test: () => true },
+    { id: 'mine', label: '나에게 온 알림', test: it => it.kind === 'alert' },
+    { id: 'agents', label: '에이전트', test: it => it.kind === 'run' || it.kind === 'end' || it.kind === 'wait' },
+    { id: 'files', label: '바뀐 파일', test: it => it.kind === 'file' },
+  ];
+  function realActivitySide() {
+    const L = liveSnap(), t = liveTeam();
+    if (!t) return `${realSideHead('활동')}<div class="rnote" style="padding:2px 18px 6px;color:var(--side-mute)">${!realMe() ? '로그인하면 보여요.' : !teamServerOn() ? '팀 서버에 로그인하면 보여요.' : '팀에 들어가면 팀 활동이 보여요.'}</div>`;
+    const items = liveItems(t);
+    const filters = LIVE_FILTERS.map(f => `<button class="s-item ${LV.filter === f.id ? 'on' : ''}" data-act="real-feed-filter" data-f="${f.id}">${f.label}<span class="n">${items.filter(f.test).length}</span></button>`).join('');
+    const teams = L.teams.length > 1 ? `<div class="s-sec">팀</div>${L.teams.map(x => {
+      const n = x.alerts.filter(a => a.status === 'new' && !LV.seen.has(a.id)).length;
+      return `<button class="s-item ${x.id === t.id ? 'on' : ''}" data-act="real-live-team" data-id="${esc(x.id)}"><span class="grow ellip">${esc(x.name)}</span>${n ? `<span class="cnt">${n}</span>` : ''}</button>`;
+    }).join('')}` : '';
+    return `${realSideHead('활동')}<div class="s-sec">보기</div>${filters}${teams}${liveShareNote(t)}`;
+  }
+  function realActivityPane() {
+    const L = liveSnap(), t = liveTeam();
+    if (!t) {
+      if (!realMe()) return realEmptyPane('팀 활동', ['팀 기능은 로그인하면 쓸 수 있어요.'], '<button class="btn primary" data-act="real-login-from-app">로그인 · 회원가입</button>');
+      return realEmptyPane('팀 활동', ['팀원이 에이전트를 실행하거나 파일을 바꾸면 여기에 시간순으로 모여요.', teamServerOn() ? '아직 들어간 팀이 없어요. 팀을 만들거나 초대 코드로 들어가세요.' : '팀 서버에 로그인하면 보여요.']);
+    }
+    const me = L.me;
+    const f = LIVE_FILTERS.find(x => x.id === LV.filter) || LIVE_FILTERS[0];
+    const items = liveItems(t).filter(f.test);
+    let html = '', lastDay = null, last = null;
+    for (const it of items) {
+      const dk = startOfDay(it.at).getTime();
+      if (dk !== lastDay) {
+        const r = relDays(it.at);
+        html += `<div class="daydiv"><span>${r === 0 ? '오늘' : r === -1 ? '어제' : fmtDate(it.at)}</span></div>`;
+        lastDay = dk; last = null;
+      }
+      const eph = it.kind === 'alert';
+      const cont = !eph && last && !last.eph && it.at - last.at < 5 * 60e3;
+      const e = it.e;
+      const who = e ? `<b>${esc(liveName(t, e.userId))}</b>${e.userId === me ? ' (나)' : ''}` : '';
+      if (it.kind === 'run') {
+        html += msgShell(it.at, `${who} 님이 ${toolName(e.tool)}를 시작했어요
+          <div class="att" style="border-color:${liveColor(e.userId)}"><div class="t">${esc(e.taskTitle || '비공개 작업')}</div><div class="m">${esc(e.branch)}</div></div>`, cont);
+      } else if (it.kind === 'end') {
+        html += msgShell(it.at, `${who} 님의 ${toolName(e.tool)} 작업이 ${e.status === 'error' ? '오류로 ' : ''}끝났어요 <span class="rmute">· ${esc(e.branch)}</span>`, cont);
+      } else if (it.kind === 'wait') {
+        html += msgShell(it.at, `${who} 님의 에이전트가 확인을 기다려요`, cont);
+      } else if (it.kind === 'file') {
+        const [label, shared] = catOf(e.category);
+        html += msgShell(it.at, `${who} 님이 <code>${esc(e.relativePath)}</code>을(를) ${VERB[e.changeType] || '바꿨어요'} <span class="rmute">· ${esc(e.branch)}</span>${shared ? ` <span class="rcat">${label}</span>` : ''}`, cont);
+      } else {
+        const a = it.a;
+        const body = `<div class="a-title">${esc(a.title)}</div><div class="a-text">${alertText(t, a)}</div><div class="btns">${liveAlertButtons(a)}</div>
+          ${a.status === 'notified' ? '<div class="done">✓ 내 에이전트 입력창에 넣었어요</div>' : ''}${LV.evid[a.id] ? liveEvidenceHTML(t, a) : ''}`;
+        html += `<div class="eph ${a.severity !== 'info' ? 'warn' : ''}" data-alert="${esc(a.type)}"><div class="eph-note">${ico('eye', 14)}나에게만 보이는 알림</div>${msgShell(it.at, body, false)}</div>`;
+      }
+      last = { at: it.at, eph };
+    }
+    if (!items.length) html = `<div class="feed-empty">${f.id === 'all' ? '아직 팀 활동이 없어요. 팀 워크스페이스에서 에이전트를 실행하거나 파일을 바꾸면 여기에 모여요.' : '이 보기에는 아직 활동이 없어요'}</div>`;
+    if (f.id === 'all' || f.id === 'mine') t.alerts.forEach(a => LV.seen.add(a.id));
+    const people = t.members.filter(m => m.role !== 'VIEWER');
+    const right = `<div class="right">${liveConnChip(L)}<span class="stack">${people.slice(0, 6).map(m => liveAv(t, m.userId, 24)).join('')}</span><span class="count">${t.members.length}</span></div>`;
+    return `<div class="pane-head"><h1>활동 · ${esc(t.name)}</h1>${right}</div><div class="msgs" id="msgs" data-real-page="activity">${html}</div>`;
+  }
+  function liveTermLines(t) {
+    const me = liveSnap().me, lines = [];
+    for (const f of t.feed) {
+      const e = f.event, at = new Date(e.at), tm = `<span class="t">${hm(at)}</span>`;
+      const who = `<span style="color:${liveColor(e.userId)}">${esc(liveName(t, e.userId))}${e.userId === me ? '(나)' : ''}</span>`;
+      if (e.type === 'agent_run') lines.push({ at, h: e.status === 'running' ? `${tm} ${who} <span class="g">▶</span> ${toolShort(e.tool)} <span class="s">"${esc(e.taskTitle || '비공개 작업')}"</span> <span class="b">${esc(e.branch)}</span>` : `${tm} ${who} <span class="m">■ 작업 끝</span>` });
+      else if (e.type === 'agent_status') lines.push({ at, h: `${tm} ${who} <span class="${e.status === 'waiting' ? 'w' : 'm'}">${AGENT_ST[e.status] || ''}</span>` });
+      else if (e.type === 'file_change') { const [label, shared] = catOf(e.category); lines.push({ at, h: `${tm} ${who} ${esc(e.relativePath)} <span class="${shared ? 'w' : 'm'}">${label}</span>` }); }
+    }
+    for (const a of t.alerts) if (a.status === 'new') { const at = new Date(a.createdAt); lines.push({ at, h: `<span class="t">${hm(at)}</span> <span class="w">⚠ ${esc(a.title)}</span> <span class="m">· 나에게만</span>` }); }
+    return lines.sort((a, b) => a.at - b.at).slice(-13).map(l => l.h);
+  }
+  function liveLayout(t) {
+    const me = liveSnap().me;
+    const people = t.members.filter(m => m.role !== 'VIEWER').sort((a, b) => (a.userId === me ? -1 : b.userId === me ? 1 : 0)).slice(0, 6);
+    const n = people.length, top = n > 3 ? 64 : 100, bottom = n > 3 ? 416 : 385;
+    const gap = n > 1 ? (bottom - top) / (n - 1) : 0;
+    const pos = {}, shown = [];
+    people.forEach((m, i) => {
+      const y = n > 1 ? top + gap * i : 240;
+      pos[m.userId] = { x: X_MEM, y };
+      const rs = t.runs.filter(r => r.userId === m.userId).sort((a, b) => (liveRunning(b) - liveRunning(a)) || (Date.parse(b.lastAt) - Date.parse(a.lastAt))).slice(0, n > 3 ? 2 : 3);
+      const step = Math.max(34, Math.min(84, (n > 1 ? gap : 200) / Math.max(rs.length, 1)));
+      rs.forEach((r, j) => { pos[r.id] = { x: X_RUN, y: y + (j - (rs.length - 1) / 2) * step }; shown.push(r); });
+    });
+    return { pos, people, runs: shown };
+  }
+  function liveGraphSVG(t) {
+    const me = liveSnap().me;
+    const { pos, people, runs } = liveLayout(t);
+    const snap = (R.teamConfig(t.id) || {}).snap;
+    const base = snap && snap.config.repo ? snap.config.repo.baseBranch : 'main';
+    const alerts = t.alerts.filter(a => a.status !== 'dismissed' && a.status !== 'handled');
+    const envA = alerts.find(a => a.type === 'env');
+    let edges = `<path class="edge dash" d="M0 ${Y_HUB} L${X_HUB} ${Y_HUB}" stroke="#6e7681"/>`, nodes = '', over = '';
+    for (const m of people) {
+      const c = liveColor(m.userId), p = pos[m.userId];
+      const mine = t.runs.filter(r => r.userId === m.userId && liveRunning(r));
+      const active = mine.length > 0;
+      const [plabel, pcls] = presenceOf(m.presence);
+      const envHere = envA && envA.fromUserId === m.userId;
+      const ring = active ? c : envHere ? '#f0a35e' : pcls === 'on' ? '#3fb950' : pcls === 'bg' ? '#8b949e' : '#484f58';
+      edges += `<path class="edge ${active || envHere ? 'flow' : ''}" d="M${X_HUB} ${Y_HUB} L${p.x} ${p.y}" stroke="${active ? c : envHere ? '#f0a35e' : '#30363d'}"/>`;
+      if (envHere) over += pill((X_HUB + p.x) / 2 + 6, (Y_HUB + p.y) / 2 + 22, `${envA.file || '환경 설정'} → ${envA.branch || base}`, '#f0a35e', 'middle', `data-act="real-gsel" data-k="alert" data-id="${esc(envA.id)}"`);
+      nodes += `<g class="node" data-act="real-gsel" data-k="member" data-id="${esc(m.userId)}" data-active="${active}">
+        ${active ? `<circle class="halo" cx="${p.x}" cy="${p.y}" r="24" fill="none" stroke="${c}" stroke-width="2"/>` : ''}
+        <circle class="ring" cx="${p.x}" cy="${p.y}" r="24" fill="#0d1117" stroke="${ring}" stroke-width="2" ${active ? 'filter="url(#glow)"' : ''}/>
+        <circle cx="${p.x}" cy="${p.y}" r="7" fill="${ring}"/>
+        <text class="lbl name" x="${p.x}" y="${p.y + 44}" text-anchor="middle">${esc(m.displayName)}${m.userId === me ? ' · 나' : ''}</text>
+        <text class="lbl" x="${p.x}" y="${p.y + 60}" text-anchor="middle">${active ? `에이전트 ${mine.length}` : plabel}</text></g>`;
+    }
+    for (const r of runs) {
+      const p = pos[r.id], mp = pos[r.userId], c = liveColor(r.userId);
+      const running = liveRunning(r), waiting = running && r.agentStatus === 'waiting';
+      const ring = !running ? '#6e7681' : waiting ? '#d29922' : c;
+      edges += `<path class="edge ${running ? 'flow' : 'dash'}" d="M${mp.x} ${mp.y} L${p.x} ${p.y}" stroke="${!running ? '#484f58' : waiting ? '#8b6a2b' : c}"/>`;
+      nodes += `<g class="node" data-act="real-gsel" data-k="run" data-id="${esc(r.id)}">
+        ${running && !waiting ? `<circle class="halo" cx="${p.x}" cy="${p.y}" r="15" fill="none" stroke="${c}" stroke-width="2"/>` : ''}
+        <circle class="ring" cx="${p.x}" cy="${p.y}" r="15" fill="#0d1117" stroke="${ring}" stroke-width="2" ${running && !waiting ? 'filter="url(#glow)"' : ''}/>
+        <circle cx="${p.x}" cy="${p.y}" r="5" fill="${ring}"/>
+        <text class="lbl title" x="${p.x + 24}" y="${p.y - 2}">${esc(r.taskTitle || '비공개 작업')}${waiting ? '<tspan class="lbl warn" dx="6">확인 필요</tspan>' : !running ? '<tspan class="lbl" dx="6">끝남</tspan>' : ''}</text>
+        <text class="lbl" x="${p.x + 24}" y="${p.y + 14}">${toolShort(r.tool)} · ${esc(r.branch)}</text></g>`;
+    }
+    for (const s of t.similar) {
+      if (!pos[s.a] || !pos[s.b]) continue;
+      const k = curve(pos[s.a], pos[s.b], 70);
+      edges += `<path class="edge dash" d="${k.d}" stroke="#a5a0ff" opacity=".85" data-edge="sim"><title>${esc(s.reason)}</title></path>`;
+      over += pill(k.mx + 6, k.my, '비슷한 작업', '#a5a0ff', 'start', `data-act="real-gsel" data-k="run" data-id="${esc(s.a)}"`);
+    }
+    for (const a of alerts) {
+      if (a.type !== 'db' && a.type !== 'dep') continue;
+      const theirs = runs.find(r => r.userId === a.fromUserId && liveRunning(r) && (!a.branch || r.branch === a.branch)) || runs.find(r => r.userId === a.fromUserId && liveRunning(r));
+      const mineR = runs.find(r => r.userId === me && liveRunning(r));
+      const from = theirs ? pos[theirs.id] : pos[a.fromUserId], to = mineR ? pos[mineR.id] : pos[me];
+      if (!from || !to) continue;
+      const k = curve(from, to, -80);
+      edges += `<path class="edge flow thick" d="${k.d}" stroke="#e3b341" filter="url(#glow)" data-edge="conflict"/>`;
+      over += pill(k.mx - 6, k.my, a.type === 'db' ? 'DB 스키마 충돌 가능' : '의존성 변경', '#e3b341', 'end', `data-act="real-gsel" data-k="alert" data-id="${esc(a.id)}"`);
+    }
+    const hubWarn = envA && envA.branch === base;
+    nodes += `<g><circle cx="${X_HUB}" cy="${Y_HUB}" r="9" fill="${hubWarn ? '#f0a35e' : '#c9d1d9'}" ${hubWarn ? 'filter="url(#glow)"' : ''}/>
+      <text class="lbl" x="${X_HUB}" y="${Y_HUB + 28}" text-anchor="middle">${esc(base)}</text>${snap ? `<text class="lbl" x="${X_HUB}" y="${Y_HUB + 43}" text-anchor="middle">v${snap.version}</text>` : ''}</g>`;
+    if (!people.length) over += `<text class="lbl" x="320" y="240" text-anchor="middle">팀원 목록을 불러오는 중이에요…</text>`;
+    return `<svg class="g-svg" viewBox="0 0 640 460" preserveAspectRatio="xMidYMid meet" role="img" aria-label="팀 AI 작업 그래프">
+      <defs><filter id="glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="3.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+      ${edges}${nodes}${over}</svg>`;
+  }
+  function liveCard(t) {
+    const me = liveSnap().me;
+    let sel = LV.gsel;
+    const open = t.alerts.filter(a => a.status !== 'dismissed' && a.status !== 'handled');
+    if (!sel) { const high = open.find(a => a.severity === 'high' && a.status === 'new'); if (high) sel = { k: 'alert', id: high.id }; }
+    const close = `<button class="x" data-act="real-gsel-close" aria-label="닫기">${ico('x', 15)}</button>`;
+    if (sel && sel.k === 'alert') {
+      const a = open.find(x => x.id === sel.id);
+      if (a) return `<div class="g-card ${a.severity === 'info' ? '' : 'warn'}" data-card="alert"><h3>${esc(a.title)}${close}</h3><p>${alertText(t, a)}</p>
+        <div class="ev-l">${esc(a.rule)}</div><div class="btns">${liveAlertButtons(a)}</div>${a.status === 'notified' ? '<div class="done">✓ 내 에이전트 입력창에 넣었어요</div>' : ''}${LV.evid[a.id] ? liveEvidenceHTML(t, a) : ''}</div>`;
+    }
+    if (sel && sel.k === 'run') {
+      const r = t.runs.find(x => x.id === sel.id);
+      if (r) {
+        const st = !liveRunning(r) ? (r.runStatus === 'error' ? '오류로 끝남' : '끝남') : AGENT_ST[r.agentStatus] || '작업 중';
+        const sims = t.similar.filter(s => s.a === r.id || s.b === r.id).map(s => esc(s.reason));
+        return `<div class="g-card" data-card="run"><h3>${esc(r.taskTitle || '비공개 작업')}${close}</h3>
+          <p>${esc(liveName(t, r.userId))}${r.userId === me ? ' (나)' : ''} · ${toolName(r.tool)} · <code>${esc(r.branch)}</code><br>${st}${r.lastAt ? ` · 마지막 ${hm(new Date(r.lastAt))}` : ''}</p>
+          <div class="ev-l">관찰: ${OBSERVE_LABEL[r.observe] || esc(r.observe)}<br>${r.files.length ? r.files.map(f => `${esc(f.path)} <span class="rmute">${catOf(f.category)[0]}</span>`).join('<br>') : '아직 바뀐 파일 없음'}${sims.length ? `<br><span style="color:#a5a0ff">비슷한 작업 · ${sims.join(' · ')}</span>` : ''}</div>
+          ${r.local && liveRunning(r) ? `<div class="btns"><button class="btn" data-act="real-run-open" data-ws="${esc(r.local.wsId)}" data-run="${esc(r.local.runId)}">내 터미널 열기</button></div>` : ''}</div>`;
+      }
+    }
+    if (sel && sel.k === 'member') {
+      const m = liveMember(t, sel.id);
+      if (m) {
+        const rs = t.runs.filter(r => r.userId === m.userId && liveRunning(r));
+        const areas = [...new Set(t.runs.filter(r => r.userId === m.userId).flatMap(r => r.files.map(f => f.path.split('/').slice(0, 2).join('/'))))].slice(0, 4);
+        const body = m.role === 'VIEWER' ? '자료와 링크만 볼 수 있는 열람자예요.' : rs.length ? `${rs.map(r => esc(r.taskTitle || '비공개 작업')).join(', ')}<br><code>${[...new Set(rs.map(r => r.branch))].map(esc).join(', ')}</code>` : `지금 실행 중인 에이전트가 없어요 · ${presenceOf(m.presence)[0]}`;
+        return `<div class="g-card" data-card="member"><h3>${esc(m.displayName)} · ${roleLabel(m.role)}${close}</h3><p>${body}</p>${areas.length ? `<div class="ev-l">최근 영역 · ${areas.map(esc).join(' · ')}</div>` : ''}</div>`;
+      }
+    }
+    return `<div class="g-card" data-card="legend"><h3>보는 법</h3>
+      <div class="legend"><span><i style="background:#56c2e6"></i>빛나는 노드 = 작업 중</span><span><i style="background:#d29922"></i>확인 필요</span><span><i style="background:#3fb950"></i>접속 중</span><span><i style="background:#484f58"></i>오프라인</span><span><i style="background:#e3b341"></i>충돌 가능</span><span><i style="background:#a5a0ff"></i>비슷한 작업</span></div>
+      <p style="color:var(--dark-mute)">노드를 누르면 자세히 보여요. 코드 · 프롬프트는 팀에 가지 않아요.</p></div>`;
+  }
+  function realTeamLivePane() {
+    const L = liveSnap(), t = liveTeam();
+    if (!t) return null;
+    queueConfig(t.id);
+    const lines = liveTermLines(t).map(h => `<div>${h}</div>`).join('');
+    const note = t.sub === 'forbidden' ? '<div class="merr">이 팀의 실시간 정보를 볼 권한이 없어요.</div>' : t.role === 'VIEWER' ? '<div class="rnote" style="color:var(--dark-mute)">보기 전용은 팀원의 실시간 작업을 볼 수 없어요. 팀 설정 변경만 받아요.</div>' : '';
+    return `<div class="g-wrap" data-real-page="team-live">
+      <div class="g-top"><div><div class="g-kick">LIVE · TEAM AI</div><div class="g-title">${esc(t.name)}</div><div class="g-sub">지금 누가 무엇을 하고 있는지</div></div>
+        <div class="g-view rgv">${teamTabs()}${liveConnChip(L)}</div></div>${note}
+      <div class="g-stage">
+        <div class="g-left">
+        <div class="term"><div class="term-bar"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i><span>cadora watch --team</span></div>
+          <div class="term-body" id="termbody"><div class="m">공유: 제목 · 브랜치 · 상대 경로만 · 코드 · 프롬프트는 보내지 않아요</div>${lines || '<div class="m">아직 팀 활동이 없어요</div>'}</div></div>
+        ${liveCard(t)}
+        </div>
+        ${liveGraphSVG(t)}
+      </div>
+    </div>`;
   }
   // ───────────── 팀 워크스페이스(팀 서버의 팀 + 이 PC 폴더) ─────────────
   // 팀과는 설정(저장소 · 고정 탭 · 스크립트 · AI 규칙)과 준비 상태만 주고받는다. 폴더 경로 · 탭 · 터미널은 이 PC에만 있다.
@@ -1131,12 +1448,12 @@
     if (A.status === 'checking' || (A.status === 'authenticated' && !A.me)) return realSplashHTML();
     if (!me && !A.skipped) return realAuthHTML();
     if (me && me.needsSignup) return realSignupHTML();
-    let side, pane;
-    if (ui.view === 'team') { side = realTeamSide(); pane = realTeamPane(); }
-    else if (ui.view === 'activity') { side = realSideHead('활동'); pane = realEmptyPane('팀 활동', ['팀원이 에이전트를 실행하거나 파일을 바꾸면 여기에 시간순으로 모여요.', '지금 팀 서버는 팀 · 초대 · 팀 설정 · 준비 상태까지 지원해요. 실시간 활동 · 충돌 경고는 팀 서버에 이벤트 동기화가 올라가면 켜져요.']); }
+    let side, pane, dark = false;
+    if (ui.view === 'team') { const live = LV.tab === 'live' ? realTeamLivePane() : null; pane = live || realTeamPane(); side = realTeamSide(); dark = !!live; }
+    else if (ui.view === 'activity') { pane = realActivityPane(); side = realActivitySide(); }
     else if (ui.view === 'cal') { side = realCalSide(); pane = realCalPane(); }
     else { side = `${realSideHead('작업공간')}${realSideHTML()}`; pane = realTeamSetup ? realTeamSetupPane() : realSel && realWs(realSel) ? realHomePane() : realWelcomeHTML(); }
-    return realShellHTML(side, pane) + realAccountMenuHTML() + realModalLayer();
+    return realShellHTML(side, pane, dark) + realAccountMenuHTML() + realModalLayer();
   }
   const realSimBannerHTML = () => '<div class="rsim-banner" data-real-sim>시연 화면이에요 · 가짜 데이터 <button class="btn sm" data-act="real-sim-off">실제 화면으로</button></div>';
 
@@ -1607,7 +1924,38 @@
     'real-cal-check-add': () => { const m = ui.modal; if (!m || m.type !== 'real-cal-item' || !(m.check || '').trim()) return; const text = m.check; m.check = ''; R.updateCalendar(m.id, { checklist: { add: text } }); },
     'real-cal-done': () => { const m = ui.modal, c = m && (R.state.calendar || []).find(x => x.id === m.id); if (c) R.updateCalendar(c.id, { done: !c.done }); },
     'real-cal-del': () => { const m = ui.modal; if (!m || m.type !== 'real-cal-item') return; ui.modal = null; R.removeCalendar(m.id).then(done => { if (done) toast('일정을 지웠어요'); }); },
-    'real-team-sel': d => { R.selectTeam(d.id); },
+    'real-team-sel': d => { R.selectTeam(d.id); LV.team = d.id; LV.gsel = null; },
+    'real-feed-filter': d => { LV.filter = LIVE_FILTERS.some(f => f.id === d.f) ? d.f : 'all'; },
+    'real-live-team': d => { LV.team = d.id; LV.gsel = null; if ((R.state.teams.list || []).some(t => t.id === d.id)) R.selectTeam(d.id); },
+    'real-team-tab': d => { LV.tab = d.v === 'manage' ? 'manage' : 'live'; if (LV.tab === 'manage' && teamServerOn() && !R.state.teams.loading) R.loadTeams(); },
+    'real-gsel': d => { LV.gsel = { k: d.k, id: d.id }; if (ui.view !== 'team') { ui.view = 'team'; LV.tab = 'live'; } },
+    'real-gsel-close': () => { LV.gsel = null; },
+    'real-alert-notify': d => {
+      R.alertNotifyAgent(d.id).then(r => {
+        toast(r.ok ? '내 에이전트 입력창에 알림 문장을 넣었어요. 읽어 보고 Enter를 누르면 전달돼요'
+          : r.reason === 'no_agent' ? '이 팀 워크스페이스에서 터미널이 열린 내 에이전트가 없어요' : '알림을 처리하지 못했어요');
+        render();
+      });
+    },
+    'real-alert-dismiss': d => { R.alertAction(d.id, 'dismiss').then(ok => { if (!ok) toast('알림을 처리하지 못했어요'); render(); }); },
+    'real-alert-done': d => { R.alertAction(d.id, 'handled').then(ok => { toast(ok ? '처리한 알림으로 표시했어요' : '알림을 처리하지 못했어요'); render(); }); },
+    'real-alert-evidence': d => {
+      if (LV.evid[d.id]) { delete LV.evid[d.id]; return; }
+      LV.evid[d.id] = 'loading';
+      R.alertEvidence(d.id).then(ev => { if (LV.evid[d.id]) LV.evid[d.id] = ev || 'error'; render(); });
+    },
+    'real-alert-feedback': d => { R.alertFeedback(d.id, d.v === '1').then(ok => { toast(ok ? '피드백을 보냈어요. 고마워요' : '피드백을 보내지 못했어요'); render(); }); },
+    'real-share-toggle': d => {
+      const L = liveSnap(), t = L && L.teams.find(x => x.id === d.id);
+      if (!t || t.shareTaskTitle === null) return;
+      const next = !t.shareTaskTitle;
+      R.setShareTaskTitle(d.id, next).then(ok => { toast(ok ? (next ? '이제 작업 제목도 팀에 보여요' : "이제 작업 제목은 팀에 '비공개 작업'으로 보여요") : '공유 설정을 바꾸지 못했어요'); render(); });
+    },
+    'real-run-open': d => {
+      if (!realWs(d.ws)) return;
+      realTeamSetup = null; realSel = d.ws; ui.view = 'home'; ui.menu = null;
+      R.select(d.ws).then(() => R.openAgentView(d.run)).then(() => later(80, () => R.focusTerminal(d.ws)));
+    },
     'real-team-refresh': () => { if (teamServerOn() && !R.state.teams.loading) R.loadTeams(); },
     'real-team-create-open': () => {
       if (!teamServerOn()) return;
@@ -2836,6 +3184,11 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
     });
     R.setToast(msg => toast(esc(msg)));
     R.onShortcut(action => { if (action === 'toggle-focus') toggleWebFocus(); });
+    R.onLiveAlert(n => {
+      toast(`${esc(n.from)} 님 — <b>${esc(n.alert.title)}</b>${n.alert.file ? ` · <code>${esc(n.alert.file)}</code>` : ''}`,
+        { label: '보기', fn: () => { ui.simMode = false; ui.view = 'activity'; LV.team = n.teamId; LV.filter = 'all'; } });
+    });
+    R.onOpenActivity(teamId => { if (ui.modal) return; ui.simMode = false; ui.view = 'activity'; LV.team = teamId; LV.filter = 'all'; render(); });
   }
   render();
   connect();

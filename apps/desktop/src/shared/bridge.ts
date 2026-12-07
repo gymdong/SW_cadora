@@ -98,6 +98,8 @@ export interface FileChange {
   shared: boolean;
   branch: string;
   source: 'watcher' | 'hook:PostToolUse';
+  /** 생김 · 바뀜 · 지워짐(감시기 이벤트로 판단, hook은 감시기가 먼저 본 것을 따른다) */
+  changeType: 'added' | 'modified' | 'deleted';
   runId?: string;
   at: string;
 }
@@ -301,6 +303,82 @@ export interface LoginStart {
   expiresAt: string;
 }
 
+
+// ── 팀 실시간(API.md §2): main의 team-live가 만들어 앱 화면에 보낸다 ──
+export type LiveConn = 'off' | 'connecting' | 'live' | 'retrying' | 'no_teams';
+export type LivePresence = 'active' | 'background' | 'sleep' | 'elsewhere' | 'offline' | 'online';
+export type LiveRole = 'LEADER' | 'MEMBER' | 'VIEWER';
+export interface LiveMember {
+  userId: string;
+  displayName: string;
+  role: LiveRole;
+  presence: LivePresence;
+}
+export interface LiveRun {
+  id: string;
+  userId: string;
+  tool: string;
+  taskTitle: string | null;
+  branch: string;
+  runStatus: 'running' | 'stopped' | 'exited' | 'error';
+  agentStatus: string | null;
+  observe: string;
+  startedAt: string | null;
+  lastAt: string;
+  files: Array<{ path: string; category: string; changeType: string; at: string }>;
+  /** 내 실행이면 이 PC의 실행 · 워크스페이스(터미널 열기에 쓴다) */
+  local?: { runId: string; wsId: string } | null;
+}
+export interface LiveAlert {
+  id: string;
+  type: 'db' | 'dep' | 'env' | 'sim';
+  severity: 'high' | 'medium' | 'info';
+  title: string;
+  rule: string;
+  fromUserId: string;
+  file: string | null;
+  branch: string | null;
+  myRunId: string | null;
+  otherRunId: string | null;
+  actions: string[];
+  status: 'new' | 'dismissed' | 'notified' | 'handled';
+  createdAt: string;
+  feedback: boolean | null;
+}
+export interface LiveFeedItem {
+  seq: string;
+  event: Record<string, unknown>;
+}
+export interface LiveSimilar {
+  a: string;
+  b: string;
+  reason: string;
+}
+export interface LiveTeamState {
+  id: string;
+  name: string;
+  role: LiveRole;
+  sub: 'pending' | 'subscribed' | 'forbidden' | 'not_found';
+  members: LiveMember[];
+  runs: LiveRun[];
+  feed: LiveFeedItem[];
+  alerts: LiveAlert[];
+  similar: LiveSimilar[];
+  shareTaskTitle: boolean | null;
+  configVersion: number | null;
+}
+export interface LiveSnapshot {
+  conn: LiveConn;
+  me: string | null;
+  teams: LiveTeamState[];
+}
+export interface LiveAlertNotice {
+  teamId: string;
+  teamName: string;
+  from: string;
+  alert: LiveAlert;
+}
+
 export interface CadoraEvents {
   'team:authChanged': { status: AuthStatus; message?: string };
   'workspace:changed': LocalWorkspaceView[];
@@ -312,6 +390,12 @@ export interface CadoraEvents {
   'file:changed': FileChange;
   /** 웹페이지 안에 초점이 있을 때 누른 Cadora 단축키(F11: 웹페이지만 보기). */
   'browser:shortcut': { action: 'toggle-focus' };
+  /** 팀 실시간 상태(접속 · 실행 · 활동 · 알림) */
+  'team:live': LiveSnapshot;
+  /** 새로 온 충돌 알림(실시간으로 받은 것만) */
+  'team:alert': LiveAlertNotice;
+  /** OS 알림을 눌렀을 때: 활동 화면을 연다 */
+  'team:openActivity': { teamId: string };
 }
 
 export type CadoraEventName = keyof CadoraEvents;
@@ -446,6 +530,17 @@ export interface CadoraBridge {
     cancelClone(): Promise<void>;
     /** 팀 AI 규칙을 연결된 워크스페이스 폴더에 쓴다. version이 최신 설정과 다르면 쓰지 않는다. 이미 있으면 overwrite일 때만 바꾼다. */
     writeAiRules(wsId: string, version: number, overwrite: boolean): Promise<{ status: 'written' | 'exists' }>;
+
+    // 팀 실시간(§2): 접속 상태 · 팀원 실행 · 활동 · 알림
+    live(): Promise<LiveSnapshot>;
+    /** 알림 처리: 무시(dismiss) · 해결(handled) */
+    alertAction(alertId: string, action: 'dismiss' | 'handled'): Promise<boolean>;
+    /** 내 에이전트 입력창에 정해진 안내 문장을 넣는다(Enter는 누르지 않는다). 넣으면 알림을 '알림 보냄'으로 바꾼다. */
+    alertNotifyAgent(alertId: string): Promise<{ ok: boolean; reason?: 'no_agent' | 'not_found' | 'failed' }>;
+    alertFeedback(alertId: string, useful: boolean): Promise<boolean>;
+    alertEvidence(alertId: string): Promise<Array<Record<string, unknown>>>;
+    /** 팀에 내 작업 제목을 공유할지(기본: 서버 설정) */
+    setShareTaskTitle(teamId: string, share: boolean): Promise<boolean>;
   };
 
   /** 캘린더(FR-20). 이 PC에만 저장한다. */

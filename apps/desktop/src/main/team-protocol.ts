@@ -5,6 +5,7 @@
  * Electron·Node 화면 API 없이 판단만 하는 순수 함수다.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { stripHidden } from '../shared/text';
 
 export type TeamCategory = 'db-schema' | 'dependency' | 'infra' | 'test' | 'api' | 'ui' | 'docs' | 'code';
 export type Excluded = 'outside' | 'ignored' | 'sensitive';
@@ -154,8 +155,7 @@ export const sourceOf = (o: Observe): 'herdr' | 'hook' | 'process' => (o === 'ho
 /** 팀에 보낼 수 있는 작업 제목(제어 문자·앞뒤 공백 없이 200자 안). 못 보내면 null. */
 export function cleanTitle(t: unknown): string | null {
   if (typeof t !== 'string') return null;
-  // eslint-disable-next-line no-control-regex
-  const s = t.replace(/[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁤⁦-⁩﻿]/g, ' ').replace(/\s+/g, ' ').trim();
+  const s = stripHidden(t).replace(/\s+/g, ' ').trim();
   if (!s) return null;
   return Array.from(s).slice(0, 200).join('');
 }

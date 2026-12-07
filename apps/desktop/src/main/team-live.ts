@@ -10,74 +10,11 @@
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import type { LiveAlert, LiveConn, LiveFeedItem, LiveMember, LiveRole, LiveRun, LiveSimilar, LiveSnapshot, LiveTeamState } from '../shared/bridge';
 import * as P from './team-protocol';
 
-export type LiveConn = 'off' | 'connecting' | 'live' | 'retrying' | 'no_teams';
-export type MemberPresence = P.PresenceState | 'online';
-export type TeamRole = 'LEADER' | 'MEMBER' | 'VIEWER';
-
-export interface LiveMember {
-  userId: string;
-  displayName: string;
-  role: TeamRole;
-  presence: MemberPresence;
-}
-export interface LiveRun {
-  id: string;
-  userId: string;
-  tool: string;
-  taskTitle: string | null;
-  branch: string;
-  runStatus: 'running' | 'stopped' | 'exited' | 'error';
-  agentStatus: string | null;
-  observe: string;
-  startedAt: string | null;
-  lastAt: string;
-  files: Array<{ path: string; category: string; changeType: string; at: string }>;
-}
-export interface LiveAlert {
-  id: string;
-  type: 'db' | 'dep' | 'env' | 'sim';
-  severity: 'high' | 'medium' | 'info';
-  title: string;
-  rule: string;
-  fromUserId: string;
-  file: string | null;
-  branch: string | null;
-  myRunId: string | null;
-  otherRunId: string | null;
-  actions: string[];
-  status: 'new' | 'dismissed' | 'notified' | 'handled';
-  createdAt: string;
-  feedback: boolean | null;
-}
-export interface LiveFeedItem {
-  seq: string;
-  event: Record<string, unknown>;
-}
-export interface LiveSimilar {
-  a: string;
-  b: string;
-  reason: string;
-}
-export interface LiveTeamState {
-  id: string;
-  name: string;
-  role: TeamRole;
-  sub: 'pending' | 'subscribed' | 'forbidden' | 'not_found';
-  members: LiveMember[];
-  runs: LiveRun[];
-  feed: LiveFeedItem[];
-  alerts: LiveAlert[];
-  similar: LiveSimilar[];
-  shareTaskTitle: boolean | null;
-  configVersion: number | null;
-}
-export interface LiveSnapshot {
-  conn: LiveConn;
-  me: string | null;
-  teams: LiveTeamState[];
-}
+export type { LiveAlert, LiveConn, LiveFeedItem, LiveMember, LiveRun, LiveSimilar, LiveSnapshot, LiveTeamState } from '../shared/bridge';
+type TeamRole = LiveRole;
 
 export interface SocketLike {
   send(data: string): void;
@@ -1134,7 +1071,9 @@ export class TeamLive {
   private teamView(t: TeamState, now: number): LiveTeamState {
     for (const [id, r] of t.runs) if (r.runStatus !== 'running' && now - Date.parse(r.lastAt) > ENDED_KEEP_MS) t.runs.delete(id);
     const members = [...t.members.values()].map((m) => ({ ...m, presence: t.presence.get(m.userId) ?? m.presence }));
-    const runs = [...t.runs.values()].map(({ dirs: _d, lastSeq: _s, ...r }) => ({ ...r, files: r.files.map((f) => ({ ...f })) }));
+    const mine = new Map<string, { runId: string; wsId: string }>();
+    for (const r of this.deps.localRuns()) if (this.deps.teamOfWorkspace(r.wsId) === t.id) mine.set(P.agentRunUuid(t.id, r.runId), { runId: r.runId, wsId: r.wsId });
+    const runs = [...t.runs.values()].map((r) => ({ id: r.id, userId: r.userId, tool: r.tool, taskTitle: r.taskTitle, branch: r.branch, runStatus: r.runStatus, agentStatus: r.agentStatus, observe: r.observe, startedAt: r.startedAt, lastAt: r.lastAt, files: r.files.map((f) => ({ ...f })), local: r.userId === this.me ? (mine.get(r.id) ?? null) : null }));
     return {
       id: t.id,
       name: t.name,

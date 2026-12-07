@@ -260,8 +260,27 @@ export class AgentManager {
     return true;
   }
 
+  private readonly changeListeners: Array<(info: AgentRunInfo) => void> = [];
+
+  /** 실행 상태가 바뀔 때마다(팀 실시간 동기화가 쓴다). */
+  onChange(fn: (info: AgentRunInfo) => void): void {
+    this.changeListeners.push(fn);
+  }
+
+  /** 모든 워크스페이스의 실행 */
+  all(): AgentRunInfo[] {
+    return [...this.runs.values()].map((r) => ({ ...r.info }));
+  }
+
   private publish(run: Run): void {
     emit('agent:status', { ...run.info });
+    for (const fn of this.changeListeners) {
+      try {
+        fn({ ...run.info });
+      } catch {
+        /* 듣는 쪽 오류는 실행에 영향을 주지 않는다 */
+      }
+    }
   }
 
   private setStatus(run: Run, status: AgentStatus): void {

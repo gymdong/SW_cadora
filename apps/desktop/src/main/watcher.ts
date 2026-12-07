@@ -33,6 +33,8 @@ interface WsWatch {
   /** 구독을 기다리는 중(watch가 겹쳐 불려도 한 번만 구독) */
   starting: boolean;
   pending: Map<string, NodeJS.Timeout>;
+  /** 묶는 동안 본 감시 이벤트(생김이 있었는지, 마지막 종류) */
+  kinds: Map<string, { created: boolean; last: 'create' | 'update' | 'delete' }>;
   hookSeen: Map<string, number>;
   recent: FileChange[];
   branch: { value: string; at: number };
@@ -48,13 +50,26 @@ export function readBranch(root: string): string {
   }
 }
 
+/** 묶은 감시 이벤트 → 변경 종류. 생겼다가 지워졌으면 null(보내지 않는다). */
+export function changeTypeOf(k: { created: boolean; last: 'create' | 'update' | 'delete' } | undefined): FileChange['changeType'] | null {
+  if (!k) return 'modified';
+  if (k.last === 'delete') return k.created ? null : 'deleted';
+  return k.created ? 'added' : 'modified';
+}
+
 export class ProjectWatcher {
   private readonly ws = new Map<string, WsWatch>();
+  private readonly listeners: Array<(c: FileChange) => void> = [];
+
+  /** 변경이 생길 때마다(팀 실시간 동기화가 쓴다). */
+  onChange(fn: (c: FileChange) => void): void {
+    this.listeners.push(fn);
+  }
 
   private entry(wsId: string, root: string): WsWatch {
     let w = this.ws.get(wsId);
     if (!w) {
-      w = { root, sub: null, starting: false, pending: new Map(), hookSeen: new Map(), recent: [], branch: { value: '-', at: 0 } };
+      w = { root, sub: null, starting: false, pending: new Map(), kinds: new Map(), hookSeen: new Map(), recent: [], branch: { value: '-', at: 0 } };
       this.ws.set(wsId, w);
     }
     return w;
@@ -69,6 +84,13 @@ export class ProjectWatcher {
     w.recent.push(change);
     if (w.recent.length > 50) w.recent.splice(0, w.recent.length - 50);
     emit('file:changed', change);
+    for (const fn of this.listeners) {
+      try {
+        fn(change);
+      } catch {
+        /* 듣는 쪽 오류는 감시에 영향을 주지 않는다 */
+      }
+    }
   }
 
   async watch(wsId: string, root: string, downloadDir?: string): Promise<void> {
@@ -97,12 +119,17 @@ export class ProjectWatcher {
             }
             const prev = w.pending.get(rel);
             if (prev) clearTimeout(prev);
+            const kind = w.kinds.get(rel);
+            w.kinds.set(rel, { created: (kind?.created ?? false) || e.type === 'create', last: e.type });
             w.pending.set(
               rel,
               setTimeout(() => {
                 w.pending.delete(rel);
+                const changeType = changeTypeOf(w.kinds.get(rel));
+                w.kinds.delete(rel);
                 const seen = w.hookSeen.get(rel);
                 if (seen && Date.now() - seen < HOOK_WINDOW_MS + WATCH_DELAY_MS) return;
+                if (!changeType) return; // 잠깐 생겼다 사라진 파일
                 this.push(wsId, w, {
                   wsId,
                   relativePath: rel,
@@ -111,6 +138,7 @@ export class ProjectWatcher {
                   shared: c.shared,
                   branch: this.branch(w),
                   source: 'watcher',
+                  changeType,
                   at: new Date().toISOString(),
                 });
               }, WATCH_DELAY_MS),
@@ -139,7 +167,10 @@ export class ProjectWatcher {
       clearTimeout(pending);
       w.pending.delete(f.relativePath);
     }
-    this.push(wsId, w, { wsId, ...f, branch: this.branch(w), source: 'hook:PostToolUse', runId, at: new Date().toISOString() });
+    // 감시기가 먼저 본 것이 있으면 그 종류를 따른다(새로 만든 파일이면 '생김').
+    const changeType = changeTypeOf(w.kinds.get(f.relativePath)) ?? 'modified';
+    w.kinds.delete(f.relativePath);
+    this.push(wsId, w, { wsId, ...f, branch: this.branch(w), source: 'hook:PostToolUse', changeType, runId, at: new Date().toISOString() });
   }
 
   recent(wsId: string): FileChange[] {

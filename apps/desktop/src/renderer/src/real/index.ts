@@ -38,6 +38,8 @@ import type {
   TeamSummary,
   TeamType,
   TerminalInfo,
+  LiveAlertNotice,
+  LiveSnapshot,
 } from '../../../shared/bridge';
 import { hasHidden } from '../../../shared/text';
 
@@ -97,6 +99,8 @@ export interface RealState {
   files: Record<string, FileChange[]>;
   downloads: Record<string, DownloadDone[]>;
   loaded: Record<string, boolean>;
+  /** 팀 실시간(접속 · 실행 · 활동 · 알림). main의 team-live가 보낸다 */
+  live: LiveSnapshot | null;
 }
 
 type Listener = () => void;
@@ -130,6 +134,7 @@ const state: RealState = {
   teamConfigs: {},
   cloning: null,
   calendar: null,
+  live: null,
   available: hasFullApi,
   info: null,
   workspaces: [],
@@ -158,6 +163,8 @@ function changed(): void {
 }
 
 let toastFn: ((msg: string) => void) | null = null;
+let liveAlertFn: ((n: LiveAlertNotice) => void) | null = null;
+let openActivityFn: ((teamId: string) => void) | null = null;
 let shortcutFn: ((action: 'toggle-focus') => void) | null = null;
 function report(err: unknown): void {
   const msg = err instanceof Error ? err.message : String(err);
@@ -702,6 +709,25 @@ if (api && hasFullApi) {
     else list.push(run);
     changed();
   });
+  api.on('team:live', (s) => {
+    state.live = s;
+    changed();
+  });
+  api.on('team:alert', (n) => {
+    if (liveAlertFn) liveAlertFn(n);
+  });
+  api.on('team:openActivity', ({ teamId }) => {
+    if (openActivityFn) openActivityFn(teamId);
+  });
+  void api.team
+    .live()
+    .then((s) => {
+      if (!state.live) {
+        state.live = s;
+        changed();
+      }
+    })
+    .catch(() => undefined);
   api.on('file:changed', (f) => {
     const list = (state.files[f.wsId] ??= []);
     list.unshift(f);
@@ -983,6 +1009,39 @@ const real = {
   state,
   onChange(fn: Listener) {
     listeners.add(fn);
+  },
+  /** 새 충돌 알림(실시간)이 오면 부를 함수(화면 알림 · 배지). */
+  onLiveAlert(fn: (n: LiveAlertNotice) => void) {
+    liveAlertFn = fn;
+  },
+  /** OS 알림을 눌렀을 때 활동 화면을 열 함수. */
+  onOpenActivity(fn: (teamId: string) => void) {
+    openActivityFn = fn;
+  },
+  // 팀 실시간: 알림 처리 · 근거 · 피드백 · 작업 제목 공유. 실패하면 false(화면이 짧게 알린다).
+  async alertAction(alertId: string, action: 'dismiss' | 'handled') {
+    if (!api) return false;
+    return (await attempt(api.team.alertAction(alertId, action))).ok ? true : false;
+  },
+  async alertNotifyAgent(alertId: string) {
+    if (!api) return { ok: false as const, reason: 'failed' as const };
+    const r = await attempt(api.team.alertNotifyAgent(alertId));
+    return r.ok ? r.value : { ok: false as const, reason: 'failed' as const };
+  },
+  async alertFeedback(alertId: string, useful: boolean) {
+    if (!api) return false;
+    const r = await attempt(api.team.alertFeedback(alertId, useful));
+    return r.ok && r.value;
+  },
+  async alertEvidence(alertId: string) {
+    if (!api) return null;
+    const r = await attempt(api.team.alertEvidence(alertId));
+    return r.ok ? r.value : null;
+  },
+  async setShareTaskTitle(teamId: string, share: boolean) {
+    if (!api) return false;
+    const r = await attempt(api.team.setShareTaskTitle(teamId, share));
+    return r.ok && r.value;
   },
   setToast(fn: (msg: string) => void) {
     toastFn = fn;

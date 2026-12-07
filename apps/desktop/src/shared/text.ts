@@ -7,8 +7,28 @@ export function hasHidden(s: string, multiline = false): boolean {
   for (const c of s) {
     const n = c.codePointAt(0) ?? 0;
     if (multiline && (n === 9 || n === 10 || n === 13)) continue;
-    if (n < 32 || (n >= 0x7f && n <= 0x9f) || n === 0x61c || n === 0xfeff) return true;
-    if ((n >= 0x200b && n <= 0x200f) || (n >= 0x202a && n <= 0x202e) || (n >= 0x2060 && n <= 0x2064) || (n >= 0x2066 && n <= 0x2069)) return true;
+    if (hiddenCode(n)) return true;
   }
   return false;
+}
+
+/** hasHidden이 거절하는 글자인가(코드 값으로 판단한다). */
+export function hiddenCode(n: number): boolean {
+  return (
+    n < 32 ||
+    (n >= 0x7f && n <= 0x9f) ||
+    n === 0x61c ||
+    n === 0xfeff ||
+    (n >= 0x200b && n <= 0x200f) ||
+    (n >= 0x202a && n <= 0x202e) ||
+    (n >= 0x2060 && n <= 0x2064) ||
+    (n >= 0x2066 && n <= 0x2069)
+  );
+}
+
+/** 숨은 글자를 공백으로 바꾼다(팀에 보내는 작업 제목 · 에이전트 입력창에 넣는 알림 문장). */
+export function stripHidden(s: string): string {
+  let out = '';
+  for (const c of s) out += hiddenCode(c.codePointAt(0) ?? 0) ? ' ' : c;
+  return out;
 }

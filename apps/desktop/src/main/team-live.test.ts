@@ -50,7 +50,7 @@ function setup(opts: { role?: 'LEADER' | 'MEMBER' | 'VIEWER'; share?: boolean; r
     if (path.endsWith('/actions')) return { status: 200, data: {} };
     return { status: 404, data: null };
   });
-  const auth = { session: 1, status: 'authenticated', userId: 'u_me' as string | null, socketToken: vi.fn(async (_stale?: string) => ({ token: `tok${auth.session}`, session: auth.session, base: 'https://cadora.example/v1' })), api };
+  const auth = { session: 1, status: 'authenticated', userId: 'u_me' as string | null, socketToken: vi.fn(async () => ({ token: `tok${auth.session}`, session: auth.session, base: 'https://cadora.example/v1' })), api };
   const local: LiveLocalRun[] = [];
   const alerts: Array<{ a: LiveAlert; from: string }> = [];
   const deps: LiveDeps = {
