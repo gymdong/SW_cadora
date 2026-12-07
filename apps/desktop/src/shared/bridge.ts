@@ -3,8 +3,8 @@
  * renderer는 Node·파일 시스템에 직접 접근하지 않고 이 객체만 쓴다.
  *
  * 로컬 데모 브랜치(demo/local-prototype)용이다. 정식 계약은 packages/protocol의 IPC 계약(#46, 예전 #23)으로 옮긴다.
- * team은 로그인(§1.1)만 실제 서버에 붙는다. 서버가 생기기 전에는 앱 안 임시 서버(src/main/local-auth-server.ts)를 쓴다.
- * 나머지 팀 기능은 서버가 생긴 뒤에 채우고, 그 전까지 화면은 프로토타입 시뮬레이션을 쓴다.
+ * team은 로그인(§1.1)과 팀·멤버·초대(§1.3·§1.5)가 팀 서버에 붙는다. 서버 주소가 없으면 앱 안 임시 서버
+ * (src/main/local-auth-server.ts)로 로그인만 되고 팀 기능은 꺼진다. 활동·경고·실시간(§1.7~, §2)은 아직 시뮬레이션이다.
  */
 
 export type WorkspaceType = '과제' | '팀 프로젝트' | '개인 프로젝트' | '기타';
@@ -146,6 +146,60 @@ export interface Me {
   needsSignup: boolean;
 }
 
+/** 팀 종류(API.md §1.3 type). */
+export type TeamType = 'DEV_TEAM' | 'ASSIGNMENT' | 'CONTEST' | 'CUSTOM';
+/** 초대로 줄 수 있는 역할(§1.5). 팀장(LEADER)은 초대로 주지 않는다. */
+export type InviteRole = 'MEMBER' | 'VIEWER';
+
+/** 내가 속한 팀(§1.3 팀 워크스페이스). 이름은 다른 사람이 정한 글이라 화면에서는 글자로만 그린다. */
+export interface TeamSummary {
+  id: string;
+  name: string;
+  /** TeamType 중 하나. 서버가 새 종류를 보내면 그대로 온다(화면은 "기타"로 보인다). */
+  type: string;
+  myRole: Role;
+}
+
+export interface TeamMember {
+  userId: string;
+  displayName: string;
+  role: Role;
+  isMe: boolean;
+}
+
+/** 팀원 목록. 보기 전용(VIEWER)은 서버가 목록을 주지 않는다(visible: false). */
+export interface TeamMembers {
+  visible: boolean;
+  members: TeamMember[];
+  /** 팀이 지워졌거나 내가 팀에서 빠졌다(서버 404). */
+  gone?: boolean;
+}
+
+/** 아직 쓰지 않은 초대(팀장만 본다). 코드는 만들 때 한 번만 보여 주고 목록에는 없다. */
+export interface TeamPendingInvite {
+  id: string;
+  role: InviteRole;
+  expiresAt: string;
+}
+
+/** 방금 만든 초대. code·link는 팀에 들어오는 열쇠라 만든 팀장 화면에만 보이고 어디에도 저장하지 않는다. */
+export interface TeamInviteCreated {
+  id: string;
+  code: string;
+  /** cadora://invite/<code> */
+  link: string;
+  role: InviteRole;
+  expiresAt: string;
+}
+
+/** 초대 미리보기(§1.5). 받기 전에 어떤 팀인지 보여 준다. */
+export interface TeamInvitePreview {
+  teamName: string;
+  inviterName: string;
+  role: InviteRole;
+  expiresAt: string;
+}
+
 /** 로그인 시작 결과. 화면에는 사용자가 입력할 코드와 GitHub 주소만 준다(deviceCode는 main에만 있다). */
 export interface LoginStart {
   userCode: string;
@@ -257,6 +311,29 @@ export interface CadoraBridge {
     completeSignup(displayName: string): Promise<Me>;
     /** 데모: 앱 안 임시 서버에 쓸 GitHub OAuth App Client ID(비밀값 아님)를 저장하고 서버를 켠다. */
     setGithubClientId(clientId: string): Promise<{ authServer: string | null; authServerState: AuthServerState; clientIdSource: RuntimeInfo['clientIdSource'] }>;
+
+    // 팀·멤버·초대(§1.3·§1.5). 팀 서버에 로그인했을 때만 쓴다.
+    /** 내가 속한 팀 목록. */
+    teams(): Promise<TeamSummary[]>;
+    /** 팀을 만든다. 만든 사람이 팀장(LEADER)이다. */
+    createTeam(name: string, type: TeamType): Promise<TeamSummary>;
+    members(teamId: string): Promise<TeamMembers>;
+    /** 팀장: 아직 쓰지 않은 초대 목록. */
+    invites(teamId: string): Promise<TeamPendingInvite[]>;
+    /** 팀장: 초대를 만든다(유효 시간 1~720시간). 한 초대는 한 사람만 받을 수 있다. */
+    createInvite(teamId: string, role: InviteRole, expiresInHours: number): Promise<TeamInviteCreated>;
+    /** 팀장: 초대를 회수한다. */
+    revokeInvite(inviteId: string): Promise<void>;
+    /** 초대 코드나 링크(cadora://invite/…)로 어떤 팀인지 미리 본다. */
+    previewInvite(codeOrLink: string): Promise<TeamInvitePreview>;
+    /** 초대를 받아 팀에 들어간다. */
+    acceptInvite(codeOrLink: string): Promise<TeamSummary>;
+    /** 팀에서 나간다(마지막 팀장은 나갈 수 없다). */
+    leaveTeam(teamId: string): Promise<void>;
+    /** 팀장: 팀원을 내보낸다. */
+    removeMember(teamId: string, userId: string): Promise<void>;
+    /** 팀장: 팀을 지운다(팀원 모두 빠진다). */
+    deleteTeam(teamId: string): Promise<void>;
   };
 
   on<E extends CadoraEventName>(event: E, cb: (payload: CadoraEvents[E]) => void): () => void;

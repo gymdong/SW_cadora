@@ -117,6 +117,10 @@ interface Reply {
   data: unknown;
 }
 
+/** 팀 서버 API 호출(api) 결과. 본문은 JSON으로 읽은 값이고, 비었으면(204 등) null이다. */
+export type ApiReply = Reply;
+export type ApiMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+
 function errorOf(data: unknown): { code?: string; message?: string; details?: Record<string, unknown> } {
   const p = ErrorSchema.safeParse(data);
   return p.success ? p.data.error : {};
@@ -302,6 +306,40 @@ export class AuthService {
     const me: Me = { ...this.toUser(m.data), workspaces: m.data.workspaces, needsSignup: m.data.needsSignup === true };
     if (session === this.sessionGen) this.meValue = me;
     return me;
+  }
+
+  /** 로그인한 내 계정 id(팀 나가기 등에 쓴다). 로그인하지 않았으면 null. */
+  get userId(): string | null {
+    return this.statusValue === 'authenticated' && this.meValue ? this.meValue.id : null;
+  }
+
+  /**
+   * 로그인한 계정으로 팀 서버 API를 부른다(API.md §1.3·§1.5). 토큰은 돌려주지 않는다.
+   * - access token이 만료됐으면(401) 한 번만 갱신해 다시 보낸다. 갱신도 401이면 로그인이 끝난다(sessionLost).
+   * - 기다리는 사이 로그아웃했거나 다른 계정으로 로그인했으면 응답을 버리고 unauthenticated로 끝낸다
+   *   (앞 계정의 응답이 새 계정 화면에 섞이지 않게).
+   * - 연결 실패·시간 초과는 networkError로 throw한다(저장한 로그인은 지우지 않는다).
+   */
+  async api(method: ApiMethod, path: string, body?: unknown): Promise<ApiReply> {
+    if (this.restoring) await this.restoring;
+    const base = this.requireServer();
+    if (this.statusValue !== 'authenticated') throw new AuthError('unauthenticated', '로그인이 필요해요.');
+    const session = this.sessionGen;
+    const expired = () => new AuthError('unauthenticated', '로그인이 만료됐어요. 다시 로그인해 주세요.');
+    const stale = () => new AuthError('unauthenticated', '계정이 바뀌어서 요청을 멈췄어요.');
+    if (!this.access && (await this.refresh()) !== 'ok') throw expired();
+    if (session !== this.sessionGen || !this.access) throw stale();
+    const used = this.access;
+    let r = await this.call(base, method, path, body, used);
+    if (r.status === 401) {
+      if (session !== this.sessionGen) throw stale();
+      // 그사이 다른 호출이 이미 갱신했으면 새 토큰으로 바로 다시 보낸다(refresh token을 한 번 더 돌리지 않게).
+      if (this.access === used && (await this.refresh()) !== 'ok') throw expired();
+      if (session !== this.sessionGen || !this.access) throw stale();
+      r = await this.call(base, method, path, body, this.access);
+    }
+    if (session !== this.sessionGen) throw stale();
+    return r;
   }
 
   dispose(): void {
@@ -503,7 +541,7 @@ export class AuthService {
     return new AuthError(code, e.message ? `${fallback} (${e.message})` : `${fallback} (HTTP ${r.status})`);
   }
 
-  private async call(base: string, method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown, bearer?: string): Promise<Reply> {
+  private async call(base: string, method: ApiMethod, path: string, body?: unknown, bearer?: string): Promise<Reply> {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (bearer) headers['authorization'] = `Bearer ${bearer}`;
@@ -515,6 +553,8 @@ export class AuthService {
         body: body === undefined ? undefined : JSON.stringify(body),
         redirect: 'error',
         credentials: 'omit',
+        // 응답을 디스크 캐시에 남기지 않는다. 초대 코드는 주소에 들어가고(§1.5), 팀·내 정보도 이 PC에 따로 쌓을 이유가 없다.
+        cache: 'no-store',
         signal: AbortSignal.timeout(this.deps.timeoutMs ?? 10_000),
       });
     } catch (err) {

@@ -20,10 +20,17 @@ import type {
   ExternalApp,
   FileChange,
   LocalWorkspaceView,
+  InviteRole,
   LoginStart,
   Me,
   RuntimeInfo,
   TabInfo,
+  TeamInviteCreated,
+  TeamInvitePreview,
+  TeamMembers,
+  TeamPendingInvite,
+  TeamSummary,
+  TeamType,
   TerminalInfo,
 } from '../../../shared/bridge';
 
@@ -41,8 +48,25 @@ export interface AuthView {
   skipped: boolean;
 }
 
+/**
+ * 팀 화면 상태(팀 서버에서 읽은 것). owner는 이 상태를 읽은 계정 id다. 로그아웃하거나 계정이 바뀌면 통째로 비운다.
+ * 실시간 연결은 아직 없어서 팀 화면을 열 때와 "새로 고침"을 누를 때 다시 읽는다.
+ */
+export interface TeamView {
+  owner: string | null;
+  list: TeamSummary[] | null;
+  loading: boolean;
+  error: string | null;
+  sel: string | null;
+  members: Record<string, TeamMembers>;
+  invites: Record<string, TeamPendingInvite[]>;
+  /** 팀 하나의 팀원·초대를 읽는 중인지 */
+  detailLoading: Record<string, boolean>;
+}
+
 export interface RealState {
   auth: AuthView;
+  teams: TeamView;
   available: boolean;
   info: RuntimeInfo | null;
   workspaces: LocalWorkspaceView[];
@@ -78,8 +102,11 @@ function saveSkip(on: boolean): void {
   }
 }
 
+const emptyTeams = (): TeamView => ({ owner: null, list: null, loading: false, error: null, sel: null, members: {}, invites: {}, detailLoading: {} });
+
 const state: RealState = {
   auth: { status: 'checking', me: null, pending: null, message: null, busy: false, skipped: loadSkip() },
+  teams: emptyTeams(),
   available: hasFullApi,
   info: null,
   workspaces: [],
@@ -120,6 +147,18 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
   } catch (err) {
     report(err);
     return undefined;
+  } finally {
+    changed();
+  }
+}
+/** 돌려줄 값이 없는 호출: 성공하면 true, 실패하면(오류는 알림으로 보이고) undefined. "…했어요" 알림은 true일 때만 띄운다. */
+const ok = (p: Promise<unknown>): Promise<true | undefined> => guard(p.then(() => true as const));
+/** 화면 안(모달)에 오류를 보여 줄 호출: 알림을 띄우지 않고 결과나 오류 문장을 돌려준다. */
+async function attempt<T>(p: Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+  try {
+    return { ok: true, value: await p };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   } finally {
     changed();
   }
@@ -260,6 +299,7 @@ async function refreshMe(): Promise<void> {
   try {
     const me = await api.team.me();
     A.me = me;
+    if (!me || (state.teams.owner && state.teams.owner !== me.id)) state.teams = emptyTeams();
     if (me) {
       A.status = 'authenticated';
       A.message = null;
@@ -274,8 +314,99 @@ async function refreshMe(): Promise<void> {
     A.me = null;
     A.status = 'offline';
     A.message = errText(err);
+    state.teams = emptyTeams();
   }
   changed();
+}
+
+// ───────────── 팀(팀 서버) ─────────────
+/** 지금 로그인한 계정 id. 팀 응답이 오는 사이 계정이 바뀌면 그 응답은 버린다. */
+const teamOwner = () => state.auth.me?.id ?? null;
+
+/** 팀 목록·팀별 상세를 마지막으로 요청한 번호. 늦게 온 앞 요청의 응답이 새 응답을 덮지 않게 한다. */
+let teamListSeq = 0;
+const teamDetailSeq: Record<string, number> = {};
+
+/** 팀이 없어졌거나 내가 빠졌으면 목록에서 지우고 다른 팀을 고른다. 다음에 고를 팀 id를 돌려준다. */
+function dropTeam(T: TeamView, teamId: string): string | null {
+  if (T.list) T.list = T.list.filter((t) => t.id !== teamId);
+  delete T.members[teamId];
+  delete T.invites[teamId];
+  if (T.sel === teamId) T.sel = T.list?.[0]?.id ?? null;
+  return T.sel;
+}
+
+/**
+ * 팀 하나의 팀원(팀장이면 아직 쓰지 않은 초대도)을 읽는다.
+ * fromList: 방금 목록을 읽고 부른 것인지. 목록을 다시 읽게 되는 경우(역할이 바뀜)에 서로 계속 부르지 않게 한다.
+ */
+async function loadTeamDetail(teamId: string, fromList = false): Promise<void> {
+  if (!api) return;
+  const owner = teamOwner();
+  const T = state.teams;
+  const team = T.list?.find((t) => t.id === teamId);
+  if (!owner || !team) return;
+  const seq = (teamDetailSeq[teamId] = (teamDetailSeq[teamId] ?? 0) + 1);
+  const current = () => teamOwner() === owner && state.teams === T && teamDetailSeq[teamId] === seq;
+  T.detailLoading[teamId] = true;
+  changed();
+  let next: string | null = null;
+  let relist = false;
+  try {
+    const [mr, ir] = await Promise.allSettled([
+      api.team.members(teamId),
+      team.myRole === 'LEADER' ? api.team.invites(teamId) : Promise.resolve([] as TeamPendingInvite[]),
+    ]);
+    if (!current()) return;
+    if (mr.status === 'fulfilled' && mr.value.gone) {
+      // 팀이 삭제됐거나 팀에서 빠졌다(서버 404). 목록에서 지우고, 아래에서 다음 팀을 읽는다.
+      next = dropTeam(T, teamId);
+      if (toastFn) toastFn(`${team.name} 팀이 삭제됐거나 팀에서 빠졌어요.`);
+    } else {
+      if (mr.status === 'rejected') throw mr.reason;
+      T.members[teamId] = mr.value;
+      // 보기 전용이 아닌데 팀원 목록을 못 받으면 역할이 바뀐 것이다. 목록을 다시 읽어 역할을 맞춘다.
+      if (!mr.value.visible && team.myRole !== 'VIEWER' && !fromList) relist = true;
+      if (ir.status === 'rejected') throw ir.reason;
+      T.invites[teamId] = ir.value;
+    }
+  } catch (err) {
+    if (current()) report(err);
+  } finally {
+    if (state.teams === T && teamDetailSeq[teamId] === seq) delete T.detailLoading[teamId];
+    changed();
+  }
+  if (relist) await loadTeams();
+  else if (next && state.teams === T) await loadTeamDetail(next, true);
+}
+
+/** 내 팀 목록을 다시 읽는다. 고른 팀이 없어졌으면 첫 팀을 고른다. */
+async function loadTeams(): Promise<void> {
+  if (!api) return;
+  const owner = teamOwner();
+  if (!owner) return;
+  if (state.teams.owner !== owner) state.teams = emptyTeams();
+  const T = state.teams;
+  const seq = ++teamListSeq;
+  const current = () => teamOwner() === owner && state.teams === T && teamListSeq === seq;
+  T.owner = owner;
+  T.loading = true;
+  T.error = null;
+  changed();
+  try {
+    const list = await api.team.teams();
+    if (!current()) return;
+    T.list = list;
+    for (const id of Object.keys(T.members)) if (!list.some((t) => t.id === id)) delete T.members[id];
+    for (const id of Object.keys(T.invites)) if (!list.some((t) => t.id === id)) delete T.invites[id];
+    if (!T.sel || !list.some((t) => t.id === T.sel)) T.sel = list[0]?.id ?? null;
+  } catch (err) {
+    if (current()) T.error = errText(err);
+  } finally {
+    if (state.teams === T && teamListSeq === seq) T.loading = false;
+    changed();
+  }
+  if (T.sel && current()) await loadTeamDetail(T.sel, true);
 }
 
 // ───────────── 초기화와 이벤트 ─────────────
@@ -356,7 +487,10 @@ if (api && hasFullApi) {
       saveSkip(false);
       void refreshMe();
     }
-    else if (status !== 'pending') A.me = null;
+    else if (status !== 'pending') {
+      A.me = null;
+      state.teams = emptyTeams();
+    }
     changed();
   });
   // 첫 정보 읽기. main이 준비되기 전이면 잠깐 뒤에 다시 시도한다.
@@ -670,8 +804,8 @@ const real = {
   },
   pickFolder: () => (api ? guard(api.workspace.pickFolder()) : Promise.resolve(undefined)),
   rename: (id: string, name: string) => api && guard(api.workspace.rename(id, name)),
-  remove: (id: string) => api && guard(api.workspace.remove(id)),
-  sleep: (id: string) => api && guard(api.workspace.setState(id, 'sleep')),
+  remove: (id: string) => api && ok(api.workspace.remove(id)),
+  sleep: (id: string) => api && ok(api.workspace.setState(id, 'sleep')),
   wake: (id: string) => api && guard(api.workspace.activate(id)),
   openFolder: (id: string) => api && guard(api.workspace.openFolder(id)),
   setEnv: (id: string, name: string, value: string) => api && guard(api.workspace.setEnv(id, name, value)),
@@ -681,9 +815,9 @@ const real = {
   closeTab: (wsId: string, tabId: string) => api && guard(api.browser.closeTab(wsId, tabId)),
   navigate: (wsId: string, tabId: string, action: 'back' | 'forward' | 'reload' | { url: string }) =>
     api && guard(api.browser.navigate(wsId, tabId, action)),
-  clearSession: (wsId: string) => api && guard(api.browser.clearSession(wsId)),
+  clearSession: (wsId: string) => api && ok(api.browser.clearSession(wsId)),
   openDownloadFolder: (wsId: string) => api && guard(api.browser.openDownloadFolder(wsId)),
-  openExternal: (wsId: string, url: string) => api && guard(api.browser.openExternal(wsId, url)),
+  openExternal: (wsId: string, url: string) => api && ok(api.browser.openExternal(wsId, url)),
   zoom: (wsId: string, tabId: string, dir: 'in' | 'out' | 'reset') => api && guard(api.browser.zoom(wsId, tabId, dir)),
   /** 외부 앱 열기. true: 열었음, false: 이 PC에 설치돼 있지 않음, undefined: 오류(토스트로 이미 알림). */
   async openApp(app: ExternalApp, wsId: string | null): Promise<boolean | undefined> {
@@ -757,13 +891,83 @@ const real = {
     return { copied, opened };
   },
   cancelLogin: () => api && guard(api.team.cancelLogin()),
+  /** 로그아웃. 이 PC의 로그인 정보를 다 지웠으면 true(실패는 알림으로 보인다). */
   async logoutAccount() {
-    if (!api) return;
-    await guard(api.team.logout());
+    if (!api) return undefined;
+    const done = await ok(api.team.logout());
     state.auth.me = null;
     state.auth.status = 'logged_out';
+    state.teams = emptyTeams();
     changed();
+    return done;
   },
+
+  // 팀·멤버·초대(팀 서버). 결과를 모달 안에 보여 줄 호출은 attempt로, 나머지는 실패를 알림으로 보인다.
+  loadTeams,
+  selectTeam(teamId: string) {
+    if (!state.teams.list?.some((t) => t.id === teamId)) return;
+    state.teams.sel = teamId;
+    changed();
+    void loadTeamDetail(teamId);
+  },
+  refreshTeam: (teamId: string) => loadTeamDetail(teamId),
+  async createTeam(name: string, type: TeamType) {
+    if (!api) return { ok: false as const, error: '앱 기능을 쓸 수 없어요.' };
+    const r = await attempt(api.team.createTeam(name, type));
+    if (r.ok) {
+      await loadTeams();
+      if (state.teams.list?.some((t) => t.id === r.value.id)) {
+        state.teams.sel = r.value.id;
+        await loadTeamDetail(r.value.id);
+      }
+    }
+    return r;
+  },
+  createInvite: async (teamId: string, role: InviteRole, hours: number) => {
+    if (!api) return { ok: false as const, error: '앱 기능을 쓸 수 없어요.' };
+    const r = await attempt<TeamInviteCreated>(api.team.createInvite(teamId, role, hours));
+    if (r.ok) void loadTeamDetail(teamId);
+    return r;
+  },
+  async revokeInvite(teamId: string, inviteId: string) {
+    if (!api) return undefined;
+    const done = await ok(api.team.revokeInvite(inviteId));
+    await loadTeamDetail(teamId);
+    return done;
+  },
+  previewInvite: (code: string) => (api ? attempt<TeamInvitePreview>(api.team.previewInvite(code)) : Promise.resolve({ ok: false as const, error: '앱 기능을 쓸 수 없어요.' })),
+  async acceptInvite(code: string) {
+    if (!api) return { ok: false as const, error: '앱 기능을 쓸 수 없어요.' };
+    const r = await attempt(api.team.acceptInvite(code));
+    if (r.ok) {
+      await loadTeams();
+      if (state.teams.list?.some((t) => t.id === r.value.id)) {
+        state.teams.sel = r.value.id;
+        await loadTeamDetail(r.value.id);
+      }
+    }
+    return r;
+  },
+  async leaveTeam(teamId: string) {
+    if (!api) return undefined;
+    const done = await ok(api.team.leaveTeam(teamId));
+    if (done) await loadTeams();
+    return done;
+  },
+  async removeMember(teamId: string, userId: string) {
+    if (!api) return undefined;
+    const done = await ok(api.team.removeMember(teamId, userId));
+    await loadTeamDetail(teamId);
+    return done;
+  },
+  async deleteTeam(teamId: string) {
+    if (!api) return undefined;
+    const done = await ok(api.team.deleteTeam(teamId));
+    if (done) await loadTeams();
+    return done;
+  },
+  /** 초대 코드·링크를 클립보드에 넣는다. 화면 밖(파일·로그)에는 남기지 않는다. */
+  copyText: (text: string) => navigator.clipboard.writeText(text).then(() => true, () => false),
   skipLogin() {
     if (state.auth.pending && api) void api.team.cancelLogin().catch(() => undefined);
     state.auth.pending = null;

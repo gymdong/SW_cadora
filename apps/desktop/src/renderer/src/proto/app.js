@@ -841,17 +841,83 @@
   }
   const realEmptyPane = (title, lines, extra = '') => `<div class="rwelcome rempty"><h1>${title}</h1>${lines.map(l => `<p>${l}</p>`).join('')}${extra}</div>`;
   const realSideHead = title => `<div class="s-head" style="cursor:default">${title}</div>`;
+  // ───────────── 팀(팀 서버, API.md §1.3·§1.5) ─────────────
+  // 팀 이름·표시 이름은 다른 사람이 정한 글이라 모두 esc()로 그린다. 초대 코드는 만든 팀장의 결과 창에만 보이고 저장하지 않는다.
+  const TEAM_TYPES = [['DEV_TEAM', '개발 팀'], ['ASSIGNMENT', '과제'], ['CONTEST', '공모전'], ['CUSTOM', '기타']];
+  const teamTypeLabel = t => (TEAM_TYPES.find(x => x[0] === t) || ['', '기타'])[1];
+  const ROLE_LABEL = { LEADER: '팀장', MEMBER: '팀원', VIEWER: '보기 전용' };
+  const roleLabel = r => ROLE_LABEL[r] || '팀원';
+  const INVITE_HOURS = [[1, '1시간'], [24, '하루'], [72, '3일'], [168, '7일'], [720, '30일']];
+  /** 팀 서버에 로그인했는지(앱 안 임시 서버는 로그인만 되고 팀 기능은 없다). */
+  const teamServerOn = () => { const me = realMe(); return !!me && !me.needsSignup && (R.state.info || {}).authServerState === 'remote'; };
+  const realTeamSel = () => { const T = R.state.teams; return (T.list && T.list.find(t => t.id === T.sel)) || null; };
+  const fmtUntil = iso => {
+    const d = new Date(iso);
+    return isNaN(d.getTime()) ? '만료 시각 모름' : `${d.toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })}까지`;
+  };
+  let teamLoadQueued = false;
+  /** 팀 화면을 처음 그릴 때 한 번 읽는다. 그 뒤로는 팀 화면에 들어올 때와 "새로 고침" 때 읽는다(주기적으로 묻지 않는다). */
+  function queueTeamLoad() {
+    if (teamLoadQueued) return;
+    teamLoadQueued = true;
+    setTimeout(() => { teamLoadQueued = false; if (teamServerOn() && ui.view === 'team' && R.state.teams.list === null && !R.state.teams.loading) R.loadTeams(); }, 0);
+  }
+  const teamEntryButtons = on => `<div class="rempty-actions"><button class="btn primary" data-act="real-team-create-open" ${on ? '' : 'disabled'}>${ico('plus', 15)}팀 만들기</button><button class="btn" data-act="real-team-join-open" ${on ? '' : 'disabled'}>초대 코드로 참여</button></div>`;
   function realTeamPane() {
     const me = realMe();
     if (!me) return realEmptyPane('팀', ['팀 기능은 로그인하면 쓸 수 있어요.'], '<button class="btn primary" data-act="real-login-from-app">로그인 · 회원가입</button>');
-    const local = R.state.info && R.state.info.authServerState === 'local';
-    return realEmptyPane('아직 팀이 없어요', ['팀을 만들거나 초대를 받으면 팀원의 AI 작업 · 바뀐 파일 · 충돌 경고를 여기서 함께 봐요.', '코드와 프롬프트 원문은 공유하지 않고, 작업 제목과 바뀐 파일 경로만 공유해요.'],
-      `<div class="rempty-actions"><button class="btn primary" disabled>팀 만들기</button><button class="btn" disabled>초대 코드로 참여</button></div>
-       <div class="rnote">팀 만들기와 초대는 팀 서버가 연결되면 열려요.${local ? ' 지금은 앱 안 임시 서버라 계정이 이 PC에만 있어요.' : ''}</div>`);
+    if (!teamServerOn()) {
+      const local = (R.state.info || {}).authServerState === 'local';
+      return realEmptyPane('팀', ['팀 만들기와 초대는 팀 서버에 로그인했을 때 쓸 수 있어요.', local ? '지금은 앱 안 임시 서버로 로그인해서 계정이 이 PC에만 있어요.' : '팀 서버에 연결되지 않았어요.'], teamEntryButtons(false));
+    }
+    const T = R.state.teams;
+    if (T.list === null) {
+      if (T.error) return realEmptyPane('팀 목록을 불러오지 못했어요', [esc(T.error)], '<div class="rempty-actions"><button class="btn primary" data-act="real-team-refresh">다시 시도</button></div>');
+      if (!T.loading) queueTeamLoad();
+      return realEmptyPane('팀', ['<span class="ld-dot"></span>팀 목록을 불러오는 중이에요…']);
+    }
+    if (!T.list.length) {
+      return realEmptyPane('아직 팀이 없어요', ['팀을 만들고 초대 코드를 보내 팀원을 부르거나, 받은 초대 코드로 팀에 들어가세요.', '코드와 프롬프트 원문은 공유하지 않아요. 팀원의 AI 작업 · 바뀐 파일 · 충돌 경고 공유는 준비 중이에요.'],
+        teamEntryButtons(true) + (T.error ? `<div class="merr">${esc(T.error)}</div>` : ''));
+    }
+    const t = realTeamSel() || T.list[0];
+    const leader = t.myRole === 'LEADER';
+    const M = T.members[t.id], inv = T.invites[t.id] || [];
+    const busy = T.loading || !!T.detailLoading[t.id];
+    // 팀장이 혼자면 나갈 수 없다(서버도 막는다). 팀원 목록을 읽기 전에는 판단하지 않고 막아 둔다.
+    const lastLeader = leader && !(M && M.visible && M.members.filter(x => x.role === 'LEADER').length > 1);
+    const head = `<div class="h-head">
+      <div class="grow"><h1>${esc(t.name)} <span class="tagk">${esc(teamTypeLabel(t.type))}</span></h1>
+        <div class="chips"><span class="chip ok"><i></i>내 역할: ${roleLabel(t.myRole)}</span>${M && M.visible ? `<span class="chip">팀원 ${M.members.length}명</span>` : ''}</div></div>
+      <div class="acts">
+        ${leader ? `<button class="btn primary" data-act="real-team-invite-open">${ico('plus', 15)}초대 만들기</button>` : ''}
+        <button class="btn" data-act="real-team-refresh" ${busy ? 'disabled' : ''} title="팀 서버에서 다시 읽어요">새로 고침</button>
+        <button class="btn" data-act="real-team-leave-open" ${lastLeader ? 'disabled title="팀의 마지막 팀장은 나갈 수 없어요. 팀을 없애려면 팀 삭제를 쓰세요."' : ''}>나가기</button>
+        ${leader ? '<button class="btn" data-act="real-team-delete-open">팀 삭제</button>' : ''}</div></div>`;
+    let members;
+    if (!M) members = `<div class="rnote">${busy ? '<span class="ld-dot"></span>불러오는 중이에요…' : '팀원 목록을 읽지 못했어요. 새로 고침을 눌러 주세요.'}</div>`;
+    else if (!M.visible) members = '<div class="rnote">보기 전용으로 참여해서 팀원 목록은 볼 수 없어요. 팀장과 팀원만 볼 수 있어요.</div>';
+    else {
+      members = M.members.map(x => `<div class="rmem">${realAvatar({ displayName: x.displayName }, 30)}<span class="grow ellip"><b>${esc(x.displayName)}</b>${x.isMe ? '<span class="rme">나</span>' : ''}</span>
+        <span class="rrole ${x.role === 'LEADER' ? 'lead' : x.role === 'VIEWER' ? 'view' : ''}">${roleLabel(x.role)}</span>${leader && !x.isMe ? `<button class="btn sm" data-act="real-team-kick-open" data-uid="${esc(x.userId)}">내보내기</button>` : ''}</div>`).join('');
+    }
+    const invites = leader ? `<section class="rsec"><h2>아직 쓰지 않은 초대<span>${inv.length}</span></h2>${inv.length
+      ? inv.map(i => `<div class="rinv"><span class="rrole ${i.role === 'VIEWER' ? 'view' : ''}">${roleLabel(i.role)}</span><span class="grow">${esc(fmtUntil(i.expiresAt))}</span><button class="btn sm" data-act="real-team-revoke" data-id="${esc(i.id)}">회수</button></div>`).join('')
+      : '<div class="rnote">없어요. 초대 코드는 만들 때 한 번만 보여요. 잃어버렸으면 회수하고 새로 만드세요.</div>'}</section>` : '';
+    return `<div class="home rteam" data-real-page="team">${head}
+      ${T.error ? `<div class="merr">${esc(T.error)}</div>` : ''}
+      <section class="rsec"><h2>팀원</h2>${members}</section>${invites}
+      <div class="rnote">이 화면은 팀 화면을 열 때와 새로 고침을 누를 때 팀 서버에서 다시 읽어요. 팀원의 AI 작업 · 바뀐 파일 · 충돌 경고 공유는 준비 중이에요.</div></div>`;
   }
   function realTeamSide() {
-    const me = realMe(), teams = me ? me.workspaces : [];
-    return `${realSideHead('팀')}<div class="s-sec">내 팀</div>${teams.length ? teams.map(t => `<div class="s-item"><span class="grow">${esc(t.name)}</span></div>`).join('') : '<div class="rnote" style="padding:2px 18px 6px;color:var(--side-mute)">아직 없어요.</div>'}`;
+    const on = teamServerOn(), T = R.state.teams;
+    const list = on && T.list ? T.list : [];
+    const sel = realTeamSel();
+    const items = list.map(t => `<button class="s-item ${sel && sel.id === t.id ? 'on' : ''}" data-act="real-team-sel" data-id="${esc(t.id)}"><span class="grow ellip">${esc(t.name)}</span><span class="rrole-s">${roleLabel(t.myRole)}</span></button>`).join('');
+    const empty = !on ? '팀 서버에 로그인하면 보여요.' : T.list === null ? (T.error ? '불러오지 못했어요.' : '불러오는 중…') : '아직 없어요.';
+    return `${realSideHead('팀')}<div class="s-sec">내 팀</div>${items || `<div class="rnote" style="padding:2px 18px 6px;color:var(--side-mute)">${empty}</div>`}
+      <button class="s-add" data-act="real-team-create-open" ${on ? '' : 'disabled'}>${ico('plus', 15)}팀 만들기</button>
+      <button class="s-add" data-act="real-team-join-open" ${on ? '' : 'disabled'}>초대 코드로 참여</button>`;
   }
   function realModalLayer() {
     const m = ui.modal;
@@ -1004,6 +1070,58 @@
         <div class="sub">${esc(w ? w.name : '')}의 브라우저 로그인 · 탭 · 터미널을 정리해요. 폴더와 받은 파일은 지우지 않아요.</div>
         <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn danger" data-act="real-remove">삭제</button></div>`;
     }
+    if (m.type === 'real-team-create') {
+      return `<h2>팀 만들기</h2>
+        <div class="sub">만든 사람이 팀장이 돼요. 팀원은 팀장이 만든 초대 코드로 들어와요.</div>
+        <div class="mlabel">팀 이름</div><div class="field-row"><input id="rt-name" data-input="rt-name" data-norestore data-enter="real-team-create-submit" value="${esc(m.name || '')}" maxlength="100" placeholder="예: 캡스톤 3조" autocomplete="off"></div>
+        <div class="mlabel">종류</div><div class="seg">${TEAM_TYPES.map(([v, l]) => `<button class="${m.ttype === v ? 'on' : ''}" data-act="real-team-create-type" data-t="${v}">${l}</button>`).join('')}</div>
+        ${m.err ? `<div class="merr">${esc(m.err)}</div>` : ''}
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn primary" data-act="real-team-create-submit" ${m.busy ? 'disabled' : ''}>만들기</button></div>`;
+    }
+    if (m.type === 'real-team-join') {
+      const p = m.preview;
+      return `<h2>초대 코드로 참여</h2>
+        <div class="sub">팀장에게 받은 초대 코드(또는 cadora://invite/… 링크)를 붙여 넣으세요. 들어가기 전에 어떤 팀인지 먼저 보여 줘요.</div>
+        <div class="field-row"><input id="rt-code" data-input="rt-code" data-norestore data-enter="${p ? 'real-team-join-accept' : 'real-team-join-preview'}" value="${esc(m.code || '')}" maxlength="300" placeholder="초대 코드" autocomplete="off" spellcheck="false"></div>
+        ${p ? `<div class="rinvite"><b>${esc(p.teamName)}</b><span>${esc(p.inviterName)}님이 초대했어요 · ${roleLabel(p.role)}으로 참여 · ${esc(fmtUntil(p.expiresAt))}</span></div>` : ''}
+        ${m.err ? `<div class="merr">${esc(m.err)}</div>` : ''}
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button>${p
+          ? `<button class="btn primary" data-act="real-team-join-accept" ${m.busy ? 'disabled' : ''}>이 팀에 참여</button>`
+          : `<button class="btn primary" data-act="real-team-join-preview" ${m.busy ? 'disabled' : ''}>확인</button>`}</div>`;
+    }
+    if (m.type === 'real-team-invite') {
+      const r = m.result;
+      if (r) {
+        return `<h2>초대 코드를 만들었어요</h2>
+          <div class="sub">받을 사람에게 이 코드를 직접 전해 주세요. 코드를 아는 사람은 누구나 이 팀에 들어올 수 있으니 공개된 곳에 올리지 마세요. 이 창을 닫으면 코드를 다시 볼 수 없어요.</div>
+          <div class="field-row"><input id="rt-out" class="rmono" data-norestore readonly value="${esc(r.code)}" spellcheck="false" autocomplete="off"><button class="btn" data-act="real-team-copy">복사</button></div>
+          <div class="rnote" style="margin-top:8px">${roleLabel(r.role)} · ${esc(fmtUntil(r.expiresAt))} · 한 사람만 쓸 수 있어요. 받는 사람은 Cadora 0.5.2 이상의 팀 → "초대 코드로 참여"에 붙여 넣으면 돼요.</div>
+          <div class="mrow"><button class="btn primary" data-act="modal-close">닫기</button></div>`;
+      }
+      const t = (R.state.teams.list || []).find(x => x.id === m.teamId);
+      return `<h2>초대 만들기</h2>
+        <div class="sub">${esc(t ? t.name : '')}에 들어올 사람에게 줄 코드를 만들어요. 코드 하나로 한 사람만 들어올 수 있어요.</div>
+        <div class="mlabel">역할</div><div class="seg">${[['MEMBER', '팀원'], ['VIEWER', '보기 전용']].map(([v, l]) => `<button class="${m.role === v ? 'on' : ''}" data-act="real-team-invite-role" data-r="${v}">${l}</button>`).join('')}</div>
+        <div class="rnote" style="margin-top:6px">보기 전용은 팀원 목록을 볼 수 없어요.</div>
+        <div class="mlabel">유효 시간</div><div class="seg">${INVITE_HOURS.map(([h, l]) => `<button class="${m.hours === h ? 'on' : ''}" data-act="real-team-invite-hours" data-h="${h}">${l}</button>`).join('')}</div>
+        ${m.err ? `<div class="merr">${esc(m.err)}</div>` : ''}
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn primary" data-act="real-team-invite-submit" ${m.busy ? 'disabled' : ''}>만들기</button></div>`;
+    }
+    if (m.type === 'real-team-leave') {
+      return `<h2>팀 나가기</h2>
+        <div class="sub">${esc(m.name)}에서 나가요. 다시 들어오려면 팀장에게 새 초대를 받아야 해요. 이 PC의 워크스페이스와 폴더는 그대로예요.</div>
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn danger" data-act="real-team-leave">나가기</button></div>`;
+    }
+    if (m.type === 'real-team-delete') {
+      return `<h2>팀 삭제</h2>
+        <div class="sub">${esc(m.name)} 팀을 팀 서버에서 지워요. 모든 팀원이 팀에서 빠지고, 아직 쓰지 않은 초대도 쓸 수 없게 돼요. 되돌릴 수 없어요. 이 PC의 워크스페이스와 폴더는 그대로예요.</div>
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn danger" data-act="real-team-delete">삭제</button></div>`;
+    }
+    if (m.type === 'real-team-kick') {
+      return `<h2>팀원 내보내기</h2>
+        <div class="sub">${esc(m.name)}님을 ${esc(m.teamName)} 팀에서 내보내요. 다시 들어오려면 새 초대가 필요해요.</div>
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn danger" data-act="real-team-kick">내보내기</button></div>`;
+    }
     return '';
   }
 
@@ -1039,7 +1157,7 @@
       t.blur();
     },
     'real-nav': d => { const cur = curTab(); if (cur) R.navigate(realSel, cur.id, d.a); },
-    'real-ext': () => { const cur = curTab(); if (cur) R.openExternal(realSel, cur.url).then(() => toast('이 워크스페이스 전용 Edge 프로필로 열었어요')); },
+    'real-ext': () => { const cur = curTab(); if (cur) R.openExternal(realSel, cur.url).then(done => { if (done) toast('이 워크스페이스 전용 Edge 프로필로 열었어요'); }); },
     'real-zoom': d => { const cur = curTab(); if (cur) R.zoom(realSel, cur.id, d.z); },
     'real-web-focus': () => { toggleWebFocus(); },
     'real-app': d => {
@@ -1047,13 +1165,13 @@
       if (d.app === 'vscode') openExternalApp('vscode', w ? w.id : null, w ? `VS Code에서 ${esc(lastSeg(w.localPath))} 폴더를 열었어요` : 'VS Code를 열었어요');
       else openExternalApp('discord', null, 'Discord를 열었어요');
     },
-    'real-logout': () => { const w = realWs(realSel); R.clearSession(realSel).then(() => toast(`${esc(w.name)}에서만 로그아웃했어요 — 다른 워크스페이스 로그인은 그대로예요`)); },
+    'real-logout': () => { const w = realWs(realSel); R.clearSession(realSel).then(done => { if (done) toast(`${esc(w.name)}에서만 로그아웃했어요 — 다른 워크스페이스 로그인은 그대로예요`); }); },
     'real-folder': () => { R.openFolder(realSel); },
     'real-dl-folder': () => { R.openDownloadFolder(realSel); },
-    'real-sleep': () => { const w = realWs(realSel); R.sleep(realSel).then(() => toast(`${esc(w.name)} 잠자기 — 탭을 닫아 메모리를 돌려받았어요. 프로세스는 그대로예요`)); },
+    'real-sleep': () => { const w = realWs(realSel); R.sleep(realSel).then(done => { if (done) toast(`${esc(w.name)} 잠자기 — 탭을 닫아 메모리를 돌려받았어요. 프로세스는 그대로예요`); }); },
     'real-wake': () => { R.wake(realSel).then(() => R.select(realSel)); },
     'real-remove-open': () => { ui.modal = { type: 'real-remove', id: realSel }; },
-    'real-remove': () => { const id = ui.modal.id; ui.modal = null; realSel = null; R.remove(id).then(() => toast('워크스페이스를 삭제했어요 — 폴더는 남겨 뒀어요')); },
+    'real-remove': () => { const id = ui.modal.id; ui.modal = null; realSel = null; R.remove(id).then(done => { if (done) toast('워크스페이스를 삭제했어요 — 폴더는 남겨 뒀어요'); }); },
     'real-term': (d, t, e) => { if (e && e.target.closest('.x')) return; R.selectTerminal(realSel, d.id); later(30, () => R.focusTerminal(realSel)); },
     'real-term-close': d => { R.closeTerminal(d.id); },
     'real-term-new': () => { R.newTerminal(realSel).then(() => later(50, () => R.focusTerminal(realSel))); },
@@ -1066,7 +1184,95 @@
     },
     'real-agent-stop': d => { R.stopAgent(d.id); },
     'real-agent-view': d => { R.openAgentView(d.id).then(() => later(80, () => R.focusTerminal(realSel))); },
-    'real-view': d => { ui.view = d.v; ui.menu = null; },
+    'real-view': d => { ui.view = d.v; ui.menu = null; if (d.v === 'team' && teamServerOn() && !R.state.teams.loading) R.loadTeams(); },
+    'real-team-sel': d => { R.selectTeam(d.id); },
+    'real-team-refresh': () => { if (teamServerOn() && !R.state.teams.loading) R.loadTeams(); },
+    'real-team-create-open': () => {
+      if (!teamServerOn()) return;
+      ui.modal = { type: 'real-team-create', name: '', ttype: 'DEV_TEAM' };
+      later(0, () => { const el = document.getElementById('rt-name'); if (el) el.focus(); });
+    },
+    'real-team-create-type': d => { const m = ui.modal; if (m && !m.busy && TEAM_TYPES.some(x => x[0] === d.t)) m.ttype = d.t; },
+    'real-team-create-submit': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-team-create' || m.busy) return;
+      const name = (m.name || '').trim();
+      if (!name) { m.err = '팀 이름을 입력해 주세요'; return; }
+      m.busy = true; m.err = null;
+      R.createTeam(name, m.ttype).then(r => {
+        if (!r.ok) { if (ui.modal === m) { m.busy = false; m.err = r.error; render(); } else toast(esc(r.error)); return; }
+        if (ui.modal === m) ui.modal = null;
+        ui.view = 'team';
+        toast(`${esc(r.value.name)} 팀을 만들었어요 — "초대 만들기"로 팀원을 부르세요`);
+        render();
+      });
+    },
+    'real-team-join-open': () => {
+      if (!teamServerOn()) return;
+      ui.modal = { type: 'real-team-join', code: '' };
+      later(0, () => { const el = document.getElementById('rt-code'); if (el) el.focus(); });
+    },
+    'real-team-join-preview': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-team-join' || m.busy) return;
+      const code = m.code || '';
+      if (!code.trim()) { m.err = '초대 코드를 붙여 넣어 주세요'; return; }
+      m.busy = true; m.err = null;
+      R.previewInvite(code).then(r => {
+        if (ui.modal !== m) return;
+        m.busy = false;
+        if (m.code === code) { if (r.ok) m.preview = r.value; else { m.preview = null; m.err = r.error; } }
+        render();
+      });
+    },
+    'real-team-join-accept': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-team-join' || m.busy || !m.preview) return;
+      m.busy = true; m.err = null;
+      R.acceptInvite(m.code || '').then(r => {
+        if (!r.ok) { if (ui.modal === m) { m.busy = false; m.preview = null; m.err = r.error; render(); } else toast(esc(r.error)); return; }
+        if (ui.modal === m) ui.modal = null;
+        ui.view = 'team';
+        toast(`${esc(r.value.name)} 팀에 들어왔어요`);
+        render();
+      });
+    },
+    'real-team-invite-open': () => { const t = realTeamSel(); if (t && t.myRole === 'LEADER') ui.modal = { type: 'real-team-invite', teamId: t.id, role: 'MEMBER', hours: 168 }; },
+    'real-team-invite-role': d => { const m = ui.modal; if (m && !m.result && !m.busy && (d.r === 'MEMBER' || d.r === 'VIEWER')) m.role = d.r; },
+    'real-team-invite-hours': d => { const m = ui.modal, h = Number(d.h); if (m && !m.result && !m.busy && INVITE_HOURS.some(x => x[0] === h)) m.hours = h; },
+    'real-team-invite-submit': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-team-invite' || m.busy || m.result) return;
+      m.busy = true; m.err = null;
+      R.createInvite(m.teamId, m.role, m.hours).then(r => {
+        if (ui.modal !== m) return;   // 창을 닫았으면 코드를 보여 주지 않는다(아직 쓰지 않은 초대 목록에서 회수할 수 있다)
+        m.busy = false;
+        if (r.ok) m.result = r.value; else m.err = r.error;
+        render();
+      });
+    },
+    'real-team-copy': () => {
+      const m = ui.modal; if (!m || !m.result) return;
+      R.copyText(m.result.code).then(done => toast(done ? '초대 코드를 복사했어요' : '복사하지 못했어요 — 코드를 직접 골라 복사해 주세요'));
+    },
+    'real-team-revoke': d => { const t = realTeamSel(); if (t) R.revokeInvite(t.id, d.id).then(done => { if (done) toast('초대를 회수했어요 — 그 코드로는 이제 들어올 수 없어요'); }); },
+    'real-team-leave-open': () => { const t = realTeamSel(); if (t) ui.modal = { type: 'real-team-leave', teamId: t.id, name: t.name }; },
+    'real-team-leave': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-team-leave') return;
+      ui.modal = null;
+      R.leaveTeam(m.teamId).then(done => { if (done) toast(`${esc(m.name)}에서 나왔어요`); });
+    },
+    'real-team-delete-open': () => { const t = realTeamSel(); if (t && t.myRole === 'LEADER') ui.modal = { type: 'real-team-delete', teamId: t.id, name: t.name }; },
+    'real-team-delete': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-team-delete') return;
+      ui.modal = null;
+      R.deleteTeam(m.teamId).then(done => { if (done) toast(`${esc(m.name)} 팀을 삭제했어요`); });
+    },
+    'real-team-kick-open': d => {
+      const t = realTeamSel(), M = t && R.state.teams.members[t.id], who = M && M.members.find(x => x.userId === d.uid);
+      if (t && who) ui.modal = { type: 'real-team-kick', teamId: t.id, teamName: t.name, userId: who.userId, name: who.displayName };
+    },
+    'real-team-kick': () => {
+      const m = ui.modal; if (!m || m.type !== 'real-team-kick') return;
+      ui.modal = null;
+      R.removeMember(m.teamId, m.userId).then(done => { if (done) toast(`${esc(m.name)}님을 내보냈어요`); });
+    },
     'real-auth-tab': d => { ui.authTab = d.t; R.clearAuthMessage(); },
     'real-auth-start': () => { R.login(); },
     'real-auth-open': () => {
@@ -1105,7 +1311,7 @@
         render();
       });
     },
-    'real-account-logout': () => { ui.menu = null; ui.suName = undefined; ui.suAgree = false; ui.suErr = null; R.logoutAccount().then(() => toast('로그아웃했어요 — 이 PC에 저장된 로그인 정보도 지웠어요')); },
+    'real-account-logout': () => { ui.menu = null; ui.suName = undefined; ui.suAgree = false; ui.suErr = null; R.logoutAccount().then(done => { if (done) toast('로그아웃했어요 — 이 PC에 저장된 로그인 정보도 지웠어요'); }); },
     'real-sim-on': () => { ui.simMode = true; ui.menu = null; ui.view = 'home'; realSel = null; },
     'real-sim-off': () => { ui.simMode = false; ui.menu = null; ui.view = 'home'; },
     'real-env-add': () => {
@@ -2107,6 +2313,9 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
     'c-cmd': v => { ui.modal.draft.cmd = v; },
     'real-client-id': v => { ui.clientIdInput = v; },
     'real-su-name': v => { ui.suName = v; ui.suErr = null; },
+    'rt-name': v => { ui.modal.name = v; ui.modal.err = null; },
+    // 코드를 바꾸면 미리보기를 지운다(다른 코드의 팀 정보로 참여하지 않게).
+    'rt-code': v => { const m = ui.modal, shown = !!(m.preview || m.err); m.code = v; m.preview = null; m.err = null; if (shown) render(); },
   };
 
   document.addEventListener('click', e => {

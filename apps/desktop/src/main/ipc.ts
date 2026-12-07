@@ -11,6 +11,7 @@ import type { AuthService } from './auth';
 import type { AuthBackend } from './auth-backend';
 import { CLIENT_ID_PATTERN } from './local-auth-server';
 import type { BrowserManager } from './browser';
+import { INVITE_HOURS_MAX, INVITE_INPUT_MAX, INVITE_ROLES, SERVER_ID, TEAM_TYPES, type TeamService } from './team';
 import { secretStoreAvailable } from './secrets';
 import type { TerminalManager } from './terminals';
 import { defaultShell } from './terminals';
@@ -48,6 +49,7 @@ export interface Services {
   watcher: ProjectWatcher;
   auth: AuthService;
   backend: AuthBackend;
+  team: TeamService;
   apps: AppLauncher;
   profileRoot: string;
   isAppUrl: (url: string) => boolean;
@@ -123,6 +125,23 @@ export function registerIpc(s: Services): void {
     const r = await s.backend.setClientId(clientId);
     return { authServer: r.url, authServerState: r.state, clientIdSource: s.backend.clientIdSource };
   });
+
+  // 팀·멤버·초대(API.md §1.3·§1.5). 서버 id는 소문자·숫자만, 초대 코드는 TeamService가 다시 검사한다.
+  const ServerId = z.string().regex(SERVER_ID);
+  const InviteInput = z.string().min(1).max(INVITE_INPUT_MAX);
+  handle('team:teams', z.tuple([]), () => s.team.list());
+  handle('team:createTeam', z.tuple([z.string().min(1).max(400), z.enum(TEAM_TYPES)]), ([name, type]) => s.team.create(name, type));
+  handle('team:members', z.tuple([ServerId]), ([id]) => s.team.members(id));
+  handle('team:invites', z.tuple([ServerId]), ([id]) => s.team.invites(id));
+  handle('team:createInvite', z.tuple([ServerId, z.enum(INVITE_ROLES), z.number().int().min(1).max(INVITE_HOURS_MAX)]), ([id, role, hours]) =>
+    s.team.createInvite(id, role, hours),
+  );
+  handle('team:revokeInvite', z.tuple([ServerId]), ([inviteId]) => s.team.revokeInvite(inviteId));
+  handle('team:previewInvite', z.tuple([InviteInput]), ([code]) => s.team.preview(code));
+  handle('team:acceptInvite', z.tuple([InviteInput]), ([code]) => s.team.accept(code));
+  handle('team:leaveTeam', z.tuple([ServerId]), ([id]) => s.team.leave(id));
+  handle('team:removeMember', z.tuple([ServerId, ServerId]), ([id, userId]) => s.team.removeMember(id, userId));
+  handle('team:deleteTeam', z.tuple([ServerId]), ([id]) => s.team.remove(id));
 
   // 워크스페이스
   handle('workspace:list', z.tuple([]), () => s.workspaces.list());

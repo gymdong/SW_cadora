@@ -193,3 +193,21 @@ body.rsplitting [data-real-slot="page"]::before { content: '크기 조절 중 ·
 [data-real-shell] .rhome.focus > .tabbar { margin-bottom: 6px; }
 /* 알림은 위쪽(탭 줄)에 띄운다. 아래쪽은 웹 뷰가 덮는다. */
 body.web-focus .toasts { top: 8px; bottom: auto; }
+
+/* 팀 화면 */
+.rsec { border: 1px solid #e6e8eb; border-radius: 12px; padding: 12px 16px; background: #fff; }
+.rsec h2 { font-size: 15.5px; font-weight: 800; margin-bottom: 6px; }
+.rsec h2 span { margin-left: 6px; font-size: 13px; font-weight: 600; color: var(--text-3); }
+.rmem, .rinv { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid #f1f3f5; font-size: 15px; }
+.rsec h2 + .rmem, .rsec h2 + .rinv { border-top: 0; }
+.rme { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 12px; font-weight: 700; color: var(--accent-600); background: var(--accent-50); }
+.rrole { padding: 1px 9px; border-radius: 99px; font-size: 12.5px; font-weight: 700; white-space: nowrap; background: #f1f3f5; color: var(--text-2); }
+.rrole.lead { background: #e6f6f3; color: #0f766e; }
+.rrole.view { background: #fff8ea; color: #a86a12; }
+.s-item .rrole-s { margin-left: auto; padding-left: 6px; font-size: 12px; color: var(--side-mute); white-space: nowrap; }
+.s-add:disabled { opacity: .45; cursor: not-allowed; }
+.rteam > .merr { margin-top: 0; }
+.rinvite { margin-top: 12px; padding: 12px 14px; border: 1px solid #e6e8eb; border-radius: 10px; background: #f6f8fa; }
+.rinvite b { display: block; font-size: 16.5px; }
+.rinvite span { font-size: 14px; color: var(--text-2); }
+.field-row input.rmono { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-size: 14px; }

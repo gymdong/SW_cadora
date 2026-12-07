@@ -6,6 +6,7 @@ import { AppLauncher } from './apps';
 import { AuthService } from './auth';
 import { AuthBackend } from './auth-backend';
 import { authStore } from './auth-store';
+import { TeamService } from './team';
 import { BROWSER_CLEANUP_FILE, BrowserManager, removeLeftoverBrowserData } from './browser';
 import { browserShortcut } from './browser-keys';
 import { guardExeLookup } from './env';
@@ -231,6 +232,7 @@ void app.whenReady().then(async () => {
     watcher,
     auth,
     backend,
+    team: new TeamService(auth, () => backend.server().state === 'remote'),
     apps: new AppLauncher(),
     profileRoot,
     isAppUrl: (url) => isAppSenderUrl(url, devServerUrl, rendererFileUrl),

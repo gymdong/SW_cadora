@@ -14,14 +14,14 @@ type Reply = { status: number; body?: unknown } | Error;
 type Handler = (body: Record<string, unknown> | undefined, auth: string | undefined) => Reply | Promise<Reply>;
 
 function fakeServer(routes: Record<string, Handler>) {
-  const calls: Array<{ method: string; path: string; body?: Record<string, unknown>; auth?: string }> = [];
+  const calls: Array<{ method: string; path: string; body?: Record<string, unknown>; auth?: string; cache?: RequestInit['cache'] }> = [];
   const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
     const path = url.pathname.replace(/^\/v1/, '');
     const method = init?.method ?? 'GET';
     const headers = (init?.headers ?? {}) as Record<string, string>;
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
-    calls.push({ method, path, body, auth: headers['authorization'] });
+    calls.push({ method, path, body, auth: headers['authorization'], cache: init?.cache });
     const h = routes[`${method} ${path}`];
     const r = h ? await h(body, headers['authorization']) : { status: 404, body: { error: { code: 'not_found' } } };
     if (r instanceof Error) throw r;
@@ -501,5 +501,108 @@ describe('회원가입(첫 GitHub 로그인)', () => {
   it('로그인 전에는 가입 마무리를 할 수 없다', async () => {
     const t = setup({});
     await expect(t.auth.updateProfile('누구')).rejects.toMatchObject({ code: 'unauthenticated' });
+  });
+});
+
+describe('팀 서버 API 호출(api)', () => {
+  const tokens = (at: string, rt: string) => ({ status: 200, body: { accessToken: at, refreshToken: rt } });
+  /** rt-old → at-2/rt-2, rt-2 → at-3/rt-3 로 차례로 갱신해 주는 서버 */
+  const rotating = () => (b: Record<string, unknown> | undefined): Reply =>
+    b?.['refreshToken'] === 'rt-old' ? tokens('at-2', 'rt-2') : b?.['refreshToken'] === 'rt-2' ? tokens('at-3', 'rt-3') : { status: 401 };
+
+  it('로그인한 계정의 access token으로 보내고 응답 본문을 돌려준다(빈 본문은 null)', async () => {
+    const t = setup(
+      {
+        'POST /auth/refresh': rotating(),
+        'GET /me': meFor('at-2'),
+        'GET /workspaces': (_b, a) => (a === 'Bearer at-2' ? { status: 200, body: [{ id: 'w1' }] } : { status: 401 }),
+        'DELETE /invites/i1': (_b, a) => (a === 'Bearer at-2' ? { status: 204 } : { status: 401 }),
+      },
+      { stored: 'rt-old' },
+    );
+    await t.auth.init();
+    expect(await t.auth.api('GET', '/workspaces')).toEqual({ status: 200, data: [{ id: 'w1' }] });
+    expect(await t.auth.api('DELETE', '/invites/i1')).toEqual({ status: 204, data: null });
+    expect(t.auth.userId).toBe('c1');
+    // 초대 코드가 주소에 들어가므로 응답을 디스크 캐시에 남기지 않는다(모든 요청).
+    expect(t.srv.calls.length).toBeGreaterThan(0);
+    expect(t.srv.calls.every((c) => c.cache === 'no-store')).toBe(true);
+  });
+
+  it('access token이 만료(401)되면 한 번만 갱신해 다시 보내고, 또 401이면 더 묻지 않는다', async () => {
+    // 갱신은 언제나 된다: rt-N → at-(N+1)/rt-(N+1)
+    let n = 1;
+    const t = setup(
+      {
+        'POST /auth/refresh': () => (++n, tokens(`at-${n}`, `rt-${n}`)),
+        'GET /me': meFor('at-2'),
+        'GET /workspaces': (_b, a) => (a === 'Bearer at-3' ? { status: 200, body: [] } : { status: 401 }),
+        'GET /workspaces/w9': () => ({ status: 401, body: { error: { code: 'unauthenticated' } } }),
+      },
+      { stored: 'rt-old' },
+    );
+    await t.auth.init();
+    const count = (from: number, key: string) => t.srv.calls.slice(from).filter((c) => `${c.method} ${c.path}` === key).length;
+    let from = t.srv.calls.length;
+    expect(await t.auth.api('GET', '/workspaces')).toEqual({ status: 200, data: [] });
+    expect([count(from, 'GET /workspaces'), count(from, 'POST /auth/refresh')]).toEqual([2, 1]);
+    expect(t.saved.at(-1)).toBe('rt-3');
+    from = t.srv.calls.length;
+    expect((await t.auth.api('GET', '/workspaces/w9')).status).toBe(401);
+    expect([count(from, 'GET /workspaces/w9'), count(from, 'POST /auth/refresh')]).toEqual([2, 1]);
+    expect(t.auth.status).toBe('authenticated');
+  });
+
+  it('갱신도 거절되면(401) 로그인이 끝나고 unauthenticated로 멈춘다', async () => {
+    const t = setup(
+      {
+        'POST /auth/refresh': (b) => (b?.['refreshToken'] === 'rt-old' ? tokens('at-2', 'rt-2') : { status: 401 }),
+        'GET /me': meFor('at-2'),
+        'GET /workspaces': () => ({ status: 401 }),
+      },
+      { stored: 'rt-old' },
+    );
+    await t.auth.init();
+    await expect(t.auth.api('GET', '/workspaces')).rejects.toMatchObject({ code: 'unauthenticated' });
+    expect(t.auth.status).toBe('expired');
+    expect(t.saved.at(-1)).toBeNull();
+    expect(t.auth.userId).toBeNull();
+  });
+
+  it('로그인하지 않았으면 보내지 않는다', async () => {
+    const t = setup({});
+    await t.auth.init();
+    await expect(t.auth.api('GET', '/workspaces')).rejects.toMatchObject({ code: 'unauthenticated' });
+    expect(t.srv.calls.filter((c) => c.path === '/workspaces')).toEqual([]);
+  });
+
+  it('기다리는 사이 로그아웃하면 앞 계정의 응답을 버린다', async () => {
+    let release: (() => void) | undefined;
+    const t = setup(
+      {
+        'POST /auth/refresh': rotating(),
+        'GET /me': meFor('at-2'),
+        'POST /auth/logout': () => ({ status: 204 }),
+        'GET /workspaces': () => new Promise<Reply>((res) => (release = () => res({ status: 200, body: [{ id: 'old-account-team' }] }))),
+      },
+      { stored: 'rt-old' },
+    );
+    await t.auth.init();
+    const pending = t.auth.api('GET', '/workspaces');
+    await vi.waitFor(() => expect(release).toBeDefined());
+    await t.auth.logout();
+    release?.();
+    await expect(pending).rejects.toMatchObject({ code: 'unauthenticated' });
+  });
+
+  it('서버에 닿지 않으면 로그인을 지우지 않고 연결 오류로 알린다', async () => {
+    const t = setup(
+      { 'POST /auth/refresh': rotating(), 'GET /me': meFor('at-2'), 'GET /workspaces': () => refused() },
+      { stored: 'rt-old' },
+    );
+    await t.auth.init();
+    await expect(t.auth.api('GET', '/workspaces')).rejects.toMatchObject({ code: 'server_unreachable' });
+    expect(t.auth.status).toBe('authenticated');
+    expect(t.saved).not.toContain(null);
   });
 });

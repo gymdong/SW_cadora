@@ -96,6 +96,17 @@ const bridge: CadoraBridge = {
     logout: () => call('team:logout'),
     completeSignup: (displayName) => call('team:completeSignup', displayName),
     setGithubClientId: (clientId) => call('team:setGithubClientId', clientId),
+    teams: () => call('team:teams'),
+    createTeam: (name, type) => call('team:createTeam', name, type),
+    members: (teamId) => call('team:members', teamId),
+    invites: (teamId) => call('team:invites', teamId),
+    createInvite: (teamId, role, expiresInHours) => call('team:createInvite', teamId, role, expiresInHours),
+    revokeInvite: (inviteId) => call('team:revokeInvite', inviteId),
+    previewInvite: (codeOrLink) => call('team:previewInvite', codeOrLink),
+    acceptInvite: (codeOrLink) => call('team:acceptInvite', codeOrLink),
+    leaveTeam: (teamId) => call('team:leaveTeam', teamId),
+    removeMember: (teamId, userId) => call('team:removeMember', teamId, userId),
+    deleteTeam: (teamId) => call('team:deleteTeam', teamId),
   },
   on: (event, cb) => {
     if (!EVENTS.includes(event)) throw new Error('알 수 없는 이벤트예요.');
