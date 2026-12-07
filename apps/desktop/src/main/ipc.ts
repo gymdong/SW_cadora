@@ -149,18 +149,31 @@ export function registerIpc(s: Services): void {
   handle('team:alertFeedback', z.tuple([ServerId, z.boolean()]), ([id, useful]) => s.live.alertFeedback(id, useful));
   handle('team:alertEvidence', z.tuple([ServerId]), ([id]) => s.live.alertEvidence(id));
   handle('team:setShareTaskTitle', z.tuple([ServerId, z.boolean()]), ([id, share]) => s.live.setShareTaskTitle(id, share));
-  handle('team:alertNotifyAgent', z.tuple([ServerId]), async ([id]) => {
+  // 알림 → 내 에이전트 입력창. 입력을 기다리는(대기 · 완료) 실행에만 넣는다: 시작 중(신뢰 확인)이나 확인 필요(권한 질문)
+  // 화면은 숫자 한 글자로 선택지가 골라지므로 팀원이 정한 글자(브랜치 · 경로)를 넣지 않는다. Enter도 넣지 않는다.
+  const noticeTarget = (id: string) => {
     const info = s.live.alertInfo(id);
-    if (!info) return { ok: false, reason: 'not_found' };
-    // 이 팀과 연결된 워크스페이스에서 돌고 있고 터미널이 살아 있는 내 실행(알림이 가리키는 실행이 있으면 그것)
-    const runs = s.agents
+    if (!info) return { ok: false as const, reason: 'not_found' as const };
+    const mine = s.agents
       .all()
       .filter((r) => s.workspaces.has(r.wsId) && s.workspaces.get(r.wsId).team?.id === info.teamId && !['stopped', 'exited'].includes(r.status))
       .filter((r) => !!r.termId && !!s.terminals.get(r.termId)?.alive)
       .sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt));
-    const run = runs.find((r) => info.alert.myRunId && agentRunUuid(info.teamId, r.runId) === info.alert.myRunId) ?? runs[0];
-    if (!run || !run.termId) return { ok: false, reason: 'no_agent' };
-    s.terminals.write(run.termId, agentNotice(info.alert, info.from));
+    if (!mine.length) return { ok: false as const, reason: 'no_agent' as const };
+    const ready = mine.filter((r) => r.status === 'idle' || r.status === 'done');
+    const run = ready.find((r) => info.alert.myRunId && agentRunUuid(info.teamId, r.runId) === info.alert.myRunId) ?? ready[0];
+    if (!run || !run.termId) return { ok: false as const, reason: 'busy' as const };
+    return { ok: true as const, wsId: run.wsId, taskTitle: run.taskTitle, termId: run.termId, text: agentNotice(info.alert, info.from) };
+  };
+  handle('team:alertNoticePreview', z.tuple([ServerId]), ([id]) => {
+    const t = noticeTarget(id);
+    if (!t.ok) return { ok: false, reason: t.reason };
+    return { ok: true, text: t.text, wsName: s.workspaces.get(t.wsId).name, taskTitle: t.taskTitle };
+  });
+  handle('team:alertNotifyAgent', z.tuple([ServerId]), async ([id]) => {
+    const t = noticeTarget(id); // 확인 창을 보는 사이 상태가 바뀌었을 수 있어 쓰기 직전에 다시 확인한다
+    if (!t.ok) return { ok: false, reason: t.reason };
+    s.terminals.write(t.termId, t.text);
     const marked = await s.live.alertAction(id, 'notified').catch(() => false);
     return marked ? { ok: true } : { ok: false, reason: 'failed' };
   });

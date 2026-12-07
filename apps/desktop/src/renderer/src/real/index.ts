@@ -1028,6 +1028,11 @@ const real = {
     const r = await attempt(api.team.alertNotifyAgent(alertId));
     return r.ok ? r.value : { ok: false as const, reason: 'failed' as const };
   },
+  async alertNoticePreview(alertId: string) {
+    if (!api) return null;
+    const r = await attempt(api.team.alertNoticePreview(alertId));
+    return r.ok ? r.value : null;
+  },
   async alertFeedback(alertId: string, useful: boolean) {
     if (!api) return false;
     const r = await attempt(api.team.alertFeedback(alertId, useful));

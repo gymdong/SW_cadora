@@ -40,7 +40,7 @@ const ev = (type: string, extra: Record<string, unknown>, userId = 'u_other') =>
 const runEv = (runId: string, status: string, userId = 'u_other', title: string | null = '회원가입 API') =>
   ev('agent_run', { agentRunId: runId, tool: 'claude-code', taskTitle: title, branch: 'feature/a', status, observe: 'hooks' }, userId);
 
-function setup(opts: { role?: 'LEADER' | 'MEMBER' | 'VIEWER'; share?: boolean; runs?: unknown[]; alerts?: unknown[] } = {}) {
+function setup(opts: { role?: 'LEADER' | 'MEMBER' | 'VIEWER'; share?: boolean; runs?: unknown[]; alerts?: unknown[]; ledger?: Record<string, string[]> } = {}) {
   const sockets: FakeSocket[] = [];
   const api = vi.fn(async (method: string, path: string, body?: unknown) => {
     if (path.endsWith('/members')) return { status: 200, data: [{ userId: 'u_me', displayName: '나', role: 'LEADER', online: true }, { userId: 'u_other', displayName: '민수', role: 'MEMBER', online: false }] };
@@ -63,6 +63,7 @@ function setup(opts: { role?: 'LEADER' | 'MEMBER' | 'VIEWER'; share?: boolean; r
     branchOf: () => 'feature/me',
     version: '0.7.0',
     os: 'win32',
+    runLedger: { load: (k) => opts.ledger?.[k] ?? [], save: (k, ids) => { (opts.ledger ??= {})[k] = ids; } },
     socket: (url, headers) => {
       const s = new FakeSocket(url, headers);
       sockets.push(s);
@@ -227,12 +228,47 @@ describe('TeamLive 연결', () => {
     expect(pubs[0]!['event']).toMatchObject({ type: 'file_change', relativePath: 'src/a.ts', changeType: 'added', category: 'code', agentRunId: null });
   });
 
-  it('서버에는 실행 중인데 이 PC에 없는 내 실행은 끝난 것으로 알린다', async () => {
+  it('서버에는 실행 중인데 이 PC에 없는 내 실행은 끝난 것으로 알린다(이 PC가 알린 실행만)', async () => {
     const ghost = agentRunUuid(TEAM, 'old');
-    const s = setup({ runs: [{ id: ghost, workspaceId: TEAM, userId: 'u_me', tool: 'claude-code', taskTitle: null, branch: 'main', runStatus: 'running', agentStatus: 'working', observe: 'hooks', lastActivityAt: at }] });
+    const other = agentRunUuid(TEAM, 'other-pc');
+    const row = (id: string) => ({ id, workspaceId: TEAM, userId: 'u_me', tool: 'claude-code', taskTitle: null, branch: 'main', runStatus: 'running', agentStatus: 'working', observe: 'hooks', lastActivityAt: at });
+    const ledger: Record<string, string[]> = { [`u_me:${TEAM}`]: [ghost] };
+    const s = setup({ runs: [row(ghost), row(other)], ledger });
     const sock = await connect(s);
     await vi.advanceTimersByTimeAsync(0);
-    expect(sock.of('event.publish')[0]!['event']).toMatchObject({ type: 'agent_run', agentRunId: ghost, status: 'exited' });
+    const pubs = sock.of('event.publish');
+    expect(pubs).toHaveLength(1);
+    expect(pubs[0]!['event']).toMatchObject({ type: 'agent_run', agentRunId: ghost, status: 'exited' });
+    expect(ledger[`u_me:${TEAM}`]).toEqual([]);
+  });
+
+  it('내 실행을 알리면 이 PC 기록에 남기고, 끝나면 지운다', async () => {
+    const ledger: Record<string, string[]> = {};
+    const s = setup({ ledger });
+    await connect(s);
+    s.local.push({ runId: 'r9', wsId: 'w1', taskTitle: 't', status: 'working', observe: 'hooks' });
+    s.live.onLocalRun(s.local[0]!);
+    expect(ledger[`u_me:${TEAM}`]).toEqual([agentRunUuid(TEAM, 'r9')]);
+    s.local[0]!.status = 'exited';
+    s.live.onLocalRun(s.local[0]!);
+    expect(ledger[`u_me:${TEAM}`]).toEqual([]);
+  });
+
+  it('한꺼번에 많이 바뀌어도 공유 자원(DB 스키마 · 의존성 · 인프라) 변경은 보낸다', async () => {
+    const s = setup();
+    const sock = await connect(s);
+    for (let i = 0; i < 30; i++) s.live.onLocalFile({ wsId: 'w1', relativePath: `src/f${i}.ts`, changeType: 'modified', source: 'watcher', branch: 'feature/me' });
+    s.live.onLocalFile({ wsId: 'w1', relativePath: 'prisma/schema.prisma', changeType: 'modified', source: 'watcher', branch: 'feature/me' });
+    await vi.advanceTimersByTimeAsync(2500);
+    // 한 번에 하나씩 보내므로 ack를 돌려주며 모두 꺼낸다
+    for (let i = 0; i < 40; i++) {
+      const last = sock.of('event.publish').at(-1);
+      if (!last) break;
+      sock.recv({ t: 'ack', rid: last['rid'], eventId: (last['event'] as { id: string }).id, seq: String(100 + i) });
+    }
+    const paths = sock.of('event.publish').map((m) => (m['event'] as { relativePath?: string }).relativePath);
+    expect(paths.filter((p) => p?.startsWith('src/'))).toHaveLength(20);
+    expect(paths).toContain('prisma/schema.prisma');
   });
 
   it('계정이 바뀌면 받은 상태를 모두 지운다', async () => {

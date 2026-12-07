@@ -536,7 +536,9 @@ export interface CadoraBridge {
     /** 알림 처리: 무시(dismiss) · 해결(handled) */
     alertAction(alertId: string, action: 'dismiss' | 'handled'): Promise<boolean>;
     /** 내 에이전트 입력창에 정해진 안내 문장을 넣는다(Enter는 누르지 않는다). 넣으면 알림을 '알림 보냄'으로 바꾼다. */
-    alertNotifyAgent(alertId: string): Promise<{ ok: boolean; reason?: 'no_agent' | 'not_found' | 'failed' }>;
+    alertNotifyAgent(alertId: string): Promise<{ ok: boolean; reason?: 'no_agent' | 'busy' | 'not_found' | 'failed' }>;
+    /** 넣을 문장과 대상(확인 창에 그대로 보여 준다). 입력을 기다리는 내 에이전트가 없으면 reason. */
+    alertNoticePreview(alertId: string): Promise<{ ok: boolean; reason?: 'no_agent' | 'busy' | 'not_found'; text?: string; wsName?: string; taskTitle?: string }>;
     alertFeedback(alertId: string, useful: boolean): Promise<boolean>;
     alertEvidence(alertId: string): Promise<Array<Record<string, unknown>>>;
     /** 팀에 내 작업 제목을 공유할지(기본: 서버 설정) */

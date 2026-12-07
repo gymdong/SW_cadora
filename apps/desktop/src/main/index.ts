@@ -19,7 +19,7 @@ import { fixPathFromLoginShell } from './shell-path';
 import { TerminalManager } from './terminals';
 import { ProjectWatcher } from './watcher';
 import { WorkspaceManager } from './workspaces';
-import { TeamLive } from './team-live';
+import { TeamLive, fileRunLedger } from './team-live';
 import { readBranch } from './watcher';
 import { RepoCloner } from './team-setup';
 import { CalendarStore } from './calendar';
@@ -259,6 +259,7 @@ void app.whenReady().then(async () => {
     branchOf: (wsId) => (workspaces.has(wsId) ? readBranch(workspaces.get(wsId).localPath) : '-'),
     version: app.getVersion(),
     os: process.platform,
+    runLedger: fileRunLedger(join(app.getPath('userData'), 'team-live-runs.json')),
     onState: (snapshot) => emit('team:live', snapshot),
     onAlert: (alert, team, from) => {
       emit('team:alert', { teamId: team.id, teamName: team.name, from, alert });

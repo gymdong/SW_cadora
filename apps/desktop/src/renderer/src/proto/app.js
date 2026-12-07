@@ -1080,8 +1080,11 @@
       const e = it.e;
       const who = e ? `<b>${esc(liveName(t, e.userId))}</b>${e.userId === me ? ' (나)' : ''}` : '';
       if (it.kind === 'run') {
+        // 제목은 실행의 최신 상태에서(공유 설정을 읽기 전에 보낸 첫 이벤트는 제목이 비어 있을 수 있다)
+        const cur = t.runs.find(r => r.id === e.agentRunId);
+        const title = (cur && cur.taskTitle) || e.taskTitle;
         html += msgShell(it.at, `${who} 님이 ${toolName(e.tool)}를 시작했어요
-          <div class="att" style="border-color:${liveColor(e.userId)}"><div class="t">${esc(e.taskTitle || '비공개 작업')}</div><div class="m">${esc(e.branch)}</div></div>`, cont);
+          <div class="att" style="border-color:${liveColor(e.userId)}"><div class="t">${esc(title || '비공개 작업')}</div><div class="m">${esc(e.branch)}</div></div>`, cont);
       } else if (it.kind === 'end') {
         html += msgShell(it.at, `${who} 님의 ${toolName(e.tool)} 작업이 ${e.status === 'error' ? '오류로 ' : ''}끝났어요 <span class="rmute">· ${esc(e.branch)}</span>`, cont);
       } else if (it.kind === 'wait') {
@@ -1570,7 +1573,16 @@
   }
 
   const REAL_TYPES = ['과제', '팀 프로젝트', '개인 프로젝트', '기타'];
+  const noticeReason = r => (r === 'no_agent' ? '이 팀 워크스페이스에서 터미널이 열린 내 에이전트가 없어요'
+    : r === 'busy' ? '내 에이전트가 작업 중이거나 확인을 기다리고 있어요. 입력을 기다릴 때(대기 · 완료) 다시 눌러 주세요'
+    : r === 'not_found' ? '이미 처리됐거나 사라진 알림이에요' : '알림을 처리하지 못했어요');
   function realModalHTML(m) {
+    if (m.type === 'real-notify') {
+      return `<h2>내 에이전트에게 알려주기</h2>
+        <div class="sub"><b>${esc(m.wsName || '')}</b>의 에이전트${m.taskTitle ? ` · ${esc(m.taskTitle)}` : ''} 입력창에 아래 문장을 넣어요. Enter는 누르지 않아요 — 읽어 보고 직접 보내세요.</div>
+        <pre class="rnotice">${esc(m.text || '')}</pre>
+        <div class="mrow"><button class="btn" data-act="modal-close">취소</button><button class="btn primary" data-act="real-notify-send" ${m.busy ? 'disabled' : ''}>입력창에 넣기</button></div>`;
+    }
     if (m.type === 'real-create') {
       return `<h2>새 워크스페이스 <span class="rtag real">실제</span></h2>
         <div class="sub">폴더 · 브라우저 세션 · 다운로드 폴더 · 터미널이 이 워크스페이스 전용으로 생겨요. 이 PC에만 저장돼요.</div>
@@ -1931,9 +1943,19 @@
     'real-gsel': d => { LV.gsel = { k: d.k, id: d.id }; if (ui.view !== 'team') { ui.view = 'team'; LV.tab = 'live'; } },
     'real-gsel-close': () => { LV.gsel = null; },
     'real-alert-notify': d => {
-      R.alertNotifyAgent(d.id).then(r => {
-        toast(r.ok ? '내 에이전트 입력창에 알림 문장을 넣었어요. 읽어 보고 Enter를 누르면 전달돼요'
-          : r.reason === 'no_agent' ? '이 팀 워크스페이스에서 터미널이 열린 내 에이전트가 없어요' : '알림을 처리하지 못했어요');
+      R.alertNoticePreview(d.id).then(p => {
+        if (!p || !p.ok) { toast(noticeReason(p && p.reason)); return; }
+        ui.modal = { type: 'real-notify', alertId: d.id, text: p.text, wsName: p.wsName, taskTitle: p.taskTitle };
+        render();
+      });
+    },
+    'real-notify-send': () => {
+      const m = ui.modal;
+      if (!m || m.type !== 'real-notify' || m.busy) return;
+      m.busy = true;
+      R.alertNotifyAgent(m.alertId).then(r => {
+        if (ui.modal === m) ui.modal = null;
+        toast(r.ok ? '내 에이전트 입력창에 넣었어요. 읽어 보고 Enter를 누르면 전달돼요' : noticeReason(r.reason));
         render();
       });
     },

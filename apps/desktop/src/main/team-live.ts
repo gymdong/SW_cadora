@@ -12,6 +12,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { LiveAlert, LiveConn, LiveFeedItem, LiveMember, LiveRole, LiveRun, LiveSimilar, LiveSnapshot, LiveTeamState } from '../shared/bridge';
 import * as P from './team-protocol';
+import { readFileSync } from 'node:fs';
+import { writeJsonAtomic } from './store';
 
 export type { LiveAlert, LiveConn, LiveFeedItem, LiveMember, LiveRun, LiveSimilar, LiveSnapshot, LiveTeamState } from '../shared/bridge';
 type TeamRole = LiveRole;
@@ -62,6 +64,8 @@ export interface LiveDeps {
   version: string;
   os: string;
   socket?: SocketFactory;
+  /** 이 PC(설치)가 팀에 '실행 중'으로 알린 실행 id. 다른 PC의 같은 계정 실행을 끝난 것으로 정리하지 않게 쓴다. */
+  runLedger?: { load(key: string): string[]; save(key: string, ids: string[]): void };
   onState(s: LiveSnapshot): void;
   onAlert(a: LiveAlert, team: { id: string; name: string }, from: string): void;
   log?(msg: string): void;
@@ -217,6 +221,7 @@ export class TeamLive {
   private reloads = new Map<string, NodeJS.Timeout>();
   private stopped = false;
   private reconciled = new Set<string>();
+  private ledger = new Map<string, Set<string>>();
 
   constructor(private readonly deps: LiveDeps) {}
 
@@ -282,7 +287,10 @@ export class TeamLive {
     if (!prev || prev.run !== runStatus) {
       const titled = team?.share === true && !!P.cleanTitle(info.taskTitle);
       const e = P.agentRunEvent({ teamId, userId }, { runId: info.runId, taskTitle: titled ? info.taskTitle : null, observe: info.observe }, runStatus, this.deps.branchOf(info.wsId));
-      if (e) this.enqueue(teamId, e);
+      if (e) {
+        this.enqueue(teamId, e);
+        this.ledgerMark(teamId, P.agentRunUuid(teamId, info.runId), runStatus === 'running');
+      }
       prev = { run: runStatus, status: prev?.status ?? null, title: !!(e && e['taskTitle']) };
       this.published.set(key, prev);
     }
@@ -338,15 +346,19 @@ export class TeamLive {
   private sendFile(teamId: string, c: LiveLocalFile): void {
     const userId = this.deps.auth.userId;
     if (!userId) return;
-    // 한꺼번에 많이 바뀌면(브랜치 전환 · 설치) 앞의 몇 개만 보낸다.
-    const now = Date.now();
-    const sent = (this.fileSent.get(c.wsId) ?? []).filter((t) => now - t < FILE_WINDOW_MS);
-    if (sent.length >= FILE_WINDOW_MAX) {
+    // 한꺼번에 많이 바뀌면(브랜치 전환 · 설치) 앞의 몇 개만 보낸다. 공유 자원(DB 스키마 · 의존성 · 인프라)은
+    // 충돌 알림의 근거라 빼지 않는다.
+    const k = P.classifyTeamPath(c.relativePath);
+    if (!(k.category && SHARED.has(k.category))) {
+      const now = Date.now();
+      const sent = (this.fileSent.get(c.wsId) ?? []).filter((t) => now - t < FILE_WINDOW_MS);
+      if (sent.length >= FILE_WINDOW_MAX) {
+        this.fileSent.set(c.wsId, sent);
+        return;
+      }
+      sent.push(now);
       this.fileSent.set(c.wsId, sent);
-      return;
     }
-    sent.push(now);
-    this.fileSent.set(c.wsId, sent);
     const runs = this.deps.localRuns().filter((r) => r.wsId === c.wsId && P.runStatusOf(r.status) === 'running');
     const run = (c.runId && runs.find((r) => r.runId === c.runId)) || (runs.length === 1 ? runs[0] : null);
     const share = this.teams.get(teamId)?.share === true;
@@ -596,6 +608,7 @@ export class TeamLive {
     this.published.clear();
     this.seenAlerts.clear();
     this.reconciled.clear();
+    this.ledger.clear();
     this.fileSent.clear();
     for (const t of this.statusTimers.values()) clearTimeout(t);
     for (const f of this.fileTimers.values()) clearTimeout(f.timer);
@@ -951,8 +964,10 @@ export class TeamLive {
     const me = this.deps.auth.userId;
     if (!me) return;
     const mine = new Set(this.deps.localRuns().filter((r) => this.deps.teamOfWorkspace(r.wsId) === t.id && P.runStatusOf(r.status) === 'running').map((r) => P.agentRunUuid(t.id, r.runId)));
+    const known = this.ledgerSet(t.id);
     for (const row of rows) {
-      if (row.userId !== me || row.runStatus !== 'running' || mine.has(row.id)) continue;
+      // 이 PC가 알린 실행만 정리한다(같은 계정으로 다른 PC에서 돌리는 실행은 그대로 둔다).
+      if (row.userId !== me || row.runStatus !== 'running' || mine.has(row.id) || !known.has(row.id)) continue;
       const e = {
         id: randomUUID(),
         v: 1,
@@ -967,7 +982,43 @@ export class TeamLive {
         status: 'exited',
         observe: (['hooks', 'herdr', 'process'] as const).includes(row.observe as 'process') ? row.observe : 'process',
       };
-      if (P.validTeamEvent(e) && P.privacyOk(e)) this.enqueue(t.id, e);
+      if (P.validTeamEvent(e) && P.privacyOk(e)) {
+        this.enqueue(t.id, e);
+        this.ledgerMark(t.id, row.id, false);
+      }
+    }
+  }
+
+  private ledgerKey(teamId: string): string {
+    return `${this.deps.auth.userId ?? '-'}:${teamId}`;
+  }
+
+  private ledgerSet(teamId: string): Set<string> {
+    const key = this.ledgerKey(teamId);
+    let s = this.ledger.get(key);
+    if (!s) {
+      let ids: string[];
+      try {
+        ids = this.deps.runLedger?.load(key) ?? [];
+      } catch {
+        ids = [];
+      }
+      s = new Set(ids.filter((x) => typeof x === 'string').slice(-500));
+      this.ledger.set(key, s);
+    }
+    return s;
+  }
+
+  private ledgerMark(teamId: string, runUuid: string, running: boolean): void {
+    const s = this.ledgerSet(teamId);
+    if (s.has(runUuid) === running) return;
+    if (running) s.add(runUuid);
+    else s.delete(runUuid);
+    while (s.size > 500) s.delete(s.values().next().value as string);
+    try {
+      this.deps.runLedger?.save(this.ledgerKey(teamId), [...s]);
+    } catch {
+      /* 저장하지 못해도 이번 실행에서는 메모리로 기억한다 */
     }
   }
 
@@ -1110,4 +1161,27 @@ export class TeamLive {
   private log(msg: string): void {
     this.deps.log?.(`[team-live] ${msg}`);
   }
+}
+
+/** 이 PC가 팀에 알린 실행 id 기록(userData의 JSON 파일 하나). 계정 · 팀마다 최대 500개. */
+export function fileRunLedger(path: string): NonNullable<LiveDeps['runLedger']> {
+  const read = (): Record<string, string[]> => {
+    try {
+      const v = JSON.parse(readFileSync(path, 'utf8')) as { version?: number; keys?: Record<string, unknown> };
+      const out: Record<string, string[]> = {};
+      for (const [k, ids] of Object.entries(v.keys ?? {})) if (Array.isArray(ids)) out[k] = ids.filter((x): x is string => typeof x === 'string').slice(-500);
+      return out;
+    } catch {
+      return {};
+    }
+  };
+  return {
+    load: (key) => read()[key] ?? [],
+    save: (key, ids) => {
+      const all = read();
+      if (ids.length) all[key] = ids.slice(-500);
+      else delete all[key];
+      writeJsonAtomic(path, { version: 1, keys: all });
+    },
+  };
 }

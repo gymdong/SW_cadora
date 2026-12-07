@@ -122,6 +122,7 @@ const bridge: CadoraBridge = {
     live: () => call('team:live'),
     alertAction: (alertId, action) => call('team:alertAction', alertId, action),
     alertNotifyAgent: (alertId) => call('team:alertNotifyAgent', alertId),
+    alertNoticePreview: (alertId) => call('team:alertNoticePreview', alertId),
     alertFeedback: (alertId, useful) => call('team:alertFeedback', alertId, useful),
     alertEvidence: (alertId) => call('team:alertEvidence', alertId),
     setShareTaskTitle: (teamId, share) => call('team:setShareTaskTitle', teamId, share),
