@@ -1,7 +1,7 @@
 {
   "name": "@cadora/desktop",
   "productName": "Cadora",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "description": "Cadora 데스크톱 앱",
   "author": "Cadora Team",
