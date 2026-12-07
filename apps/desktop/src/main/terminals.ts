@@ -154,6 +154,12 @@ export function nativeExitDelivered(proc: pty.IPty): boolean {
   return agent._exitCode !== undefined;
 }
 
+/** node-pty(Windows)가 네이티브 쪽에서 알린 종료 코드(내부 필드 `_exitCode`). 아직 없거나 구조가 다르면 undefined. */
+export function nativeExitCode(proc: pty.IPty): number | undefined {
+  const agent = (proc as unknown as { _agent?: { _exitCode?: number } })._agent;
+  return typeof agent?._exitCode === 'number' ? agent._exitCode : undefined;
+}
+
 /** 화면용 onExit와 네이티브 종료 알림이 모두 왔다. */
 function exitSettled(t: Term): boolean {
   return !t.info.alive && nativeExitDelivered(t.proc);
@@ -267,8 +273,18 @@ export class TerminalManager {
       proc.onExit(({ exitCode }) => {
         clearTimeout(timer);
         releaseConout(proc);
-        release(false);
-        resolve(exitCode);
+        if (typeof exitCode === 'number') {
+          release(false);
+          resolve(exitCode);
+          return;
+        }
+        // Windows: 화면용 onExit는 출력 파이프가 닫힐 때 와서, 네이티브 종료 알림보다 먼저 오면 종료 코드가 아직 없다(undefined).
+        // 그러면 네이티브 알림을 기다려 그 값을 쓴다. 끝내 모르면 -1(실패로 본다).
+        void waitUntil(() => nativeExitDelivered(proc), KILL_EXIT_WAIT_MS).then(() => {
+          const code = nativeExitCode(proc);
+          release(false);
+          resolve(code ?? -1);
+        });
       });
     });
   }

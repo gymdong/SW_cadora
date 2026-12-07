@@ -305,7 +305,14 @@ export class HerdrRuntime implements HerdrHost {
           await this.opts.launch(this.exe!, args, this.env(), this.opts.dataDir);
           launched = true;
         } catch (err) {
-          console.warn('[herdr] launcher로 서버를 띄우지 못해 바로 띄워요:', err instanceof Error ? err.message : err);
+          // launcher가 서버를 이미 띄웠는데 종료 코드만 못 받았을 수 있다. 서버가 뜨면 바로 띄우지 않는다
+          // (바로 띄우면 서버가 Cadora의 소켓·파일 핸들을 물려받고, 같은 세션 서버가 둘이 될 수 있다).
+          for (let i = 0; i < 20 && !st.running; i++) {
+            await sleep(100);
+            st = await this.status(session).catch(() => st);
+          }
+          launched = st.running;
+          if (!launched) console.warn('[herdr] launcher로 서버를 띄우지 못해 바로 띄워요:', err instanceof Error ? err.message : err);
         }
       }
       if (!launched) {

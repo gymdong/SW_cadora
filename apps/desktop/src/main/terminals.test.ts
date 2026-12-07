@@ -412,6 +412,24 @@ describe('보이지 않는 짧은 실행(runHidden)', () => {
     expect(tm.list('')).toEqual([]);
   });
 
+  it('화면용 onExit가 종료 코드 없이 먼저 오면(Windows 경쟁) 네이티브 종료 알림의 코드를 돌려준다', async () => {
+    const tm = new TerminalManager();
+    const n = mock.ptys.length;
+    const done = tm.runHidden({ file: 'launcher.exe', args: [], cwd: tmpdir(), env: {} });
+    const f = mock.ptys[n]!;
+    f.exit(undefined as unknown as number);
+    setTimeout(() => f.native(0), 30);
+    await expect(done).resolves.toBe(0);
+  });
+
+  it('네이티브 종료 알림도 끝내 없으면 -1(실패로 본다)', async () => {
+    const tm = new TerminalManager();
+    const n = mock.ptys.length;
+    const done = tm.runHidden({ file: 'launcher.exe', args: [], cwd: tmpdir(), env: {} });
+    mock.ptys[n]!.exit(undefined as unknown as number);
+    await expect(done).resolves.toBe(-1);
+  });
+
   it('시간 안에 끝나지 않으면 실패하고, 앱을 끌 때는 그 pty의 종료 알림까지 기다린다', async () => {
     const tm = new TerminalManager();
     const n = mock.ptys.length;
