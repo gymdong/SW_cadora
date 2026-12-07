@@ -972,8 +972,8 @@
   function realTeamLocalHTML(t) {
     const w = R.linkedWs(t.id);
     return `<section class="rsec"><h2>이 PC의 팀 워크스페이스</h2>${w
-      ? `<div class="rinv"><span class="wsq" style="background:${realColor(w)}">${esc(realShort(w))}</span><span class="grow"><b>${esc(w.name)}</b> · ${w.team.appliedVersion ? `설정 v${w.team.appliedVersion} 적용` : '설정 적용 전'}</span><button class="btn sm primary" data-act="real-ws" data-id="${esc(w.id)}">열기</button></div>`
-      : `<div class="rinv"><span class="grow">아직 이 PC에 없어요. 저장소를 받거나 폴더를 골라 준비하세요.</span><button class="btn sm primary" data-act="real-teamws-setup" data-id="${esc(t.id)}">이 PC에 준비하기</button></div>`}</section>`;
+      ? `<div class="rlocal"><span class="wsq" style="background:${realColor(w)}">${esc(realShort(w))}</span><span class="grow"><b>${esc(w.name)}</b> · ${w.team.appliedVersion ? `설정 v${w.team.appliedVersion} 적용` : '설정 적용 전'}</span><button class="btn sm primary" data-act="real-ws" data-id="${esc(w.id)}">열기</button></div>`
+      : `<div class="rlocal"><span class="grow">아직 이 PC에 없어요. 저장소를 받거나 폴더를 골라 준비하세요.</span><button class="btn sm primary" data-act="real-teamws-setup" data-id="${esc(t.id)}">이 PC에 준비하기</button></div>`}</section>`;
   }
   /** 이 PC에 아직 없는 팀 워크스페이스 준비 화면(초대를 받은 팀원 · 다른 PC에서 만든 팀). */
   function realTeamSetupPane() {
