@@ -266,6 +266,23 @@ describe('Device Flow 로그인', () => {
 });
 
 describe('세션 유지와 갱신', () => {
+  it('실시간 연결 토큰: 곧 만료되는 access token이면 먼저 갱신하고, 넉넉하면 그대로 쓴다', async () => {
+    const jwt = (expSec: number) => `h.${Buffer.from(JSON.stringify({ exp: expSec })).toString('base64url')}.s`;
+    let n = 0;
+    const t = setup(
+      {
+        'POST /auth/refresh': () => ({ status: 200, body: { accessToken: n++ === 0 ? jwt(1030) : jwt(9000), refreshToken: `rt-${n}` } }),
+        'GET /me': () => ({ status: 200, body: ME }),
+      },
+      { stored: 'rt-old' },
+    );
+    await t.auth.init();
+    expect(t.auth.status).toBe('authenticated');
+    expect((await t.auth.socketToken())?.token).toBe(jwt(9000)); // 30초 남음 → 갱신
+    expect((await t.auth.socketToken())?.token).toBe(jwt(9000)); // 넉넉함 → 그대로
+    expect(t.srv.calls.filter((c) => c.path === '/auth/refresh')).toHaveLength(2);
+  });
+
   it('앱을 다시 켜면 저장된 refresh token으로 세션을 되살리고 새 토큰을 저장한다', async () => {
     const t = setup(
       {

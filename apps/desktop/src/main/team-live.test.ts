@@ -183,7 +183,7 @@ describe('TeamLive 연결', () => {
     const sock = await connect(s);
     sock.drop(4001);
     await vi.advanceTimersByTimeAsync(400);
-    expect(s.auth.socketToken).toHaveBeenLastCalledWith('tok1');
+    expect(s.auth.socketToken).toHaveBeenCalledWith('tok1');
     expect(s.sockets).toHaveLength(2);
   });
 

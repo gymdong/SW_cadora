@@ -1011,12 +1011,21 @@
     if (a.actions.includes('dismiss')) b.push(`<button class="btn" data-act="real-alert-dismiss" data-id="${esc(a.id)}">${a.type === 'sim' ? '괜찮아요' : '무시'}</button>`);
     return b.join('');
   }
+  /** 실행별 지금 제목. 팀원이 제목 공유를 끄면 그 실행의 마지막 이벤트 제목이 비어 있으므로, 예전 이벤트의 제목도
+   *  화면에서는 감춘다(현재 실행 목록 → 없으면 피드의 마지막 agent_run). */
+  function liveTitles(t) {
+    const m = new Map();
+    for (const f of t.feed) { const e = f.event; if (e.type === 'agent_run' && typeof e.agentRunId === 'string') m.set(e.agentRunId, e.taskTitle || null); }
+    for (const r of t.runs) m.set(r.id, r.taskTitle || null);
+    return m;
+  }
+  const titleOf = (titles, e) => (titles.has(e.agentRunId) ? titles.get(e.agentRunId) : e.taskTitle) || null;
   function liveEvidenceHTML(t, a) {
-    const ev = LV.evid[a.id];
+    const ev = LV.evid[a.id], titles = liveTitles(t);
     const rows = ev === 'loading' ? '<div class="row"><span class="ld-dot"></span>근거를 읽는 중이에요…</div>'
       : !Array.isArray(ev) ? '<div class="row">근거를 읽지 못했어요</div>'
       : ev.map(e => {
-        const what = e.type === 'file_change' ? `<code>${esc(e.relativePath)}</code> · ${esc(e.branch)}` : e.type === 'agent_run' ? `에이전트 시작 · ${esc(e.taskTitle || '비공개 작업')}` : '에이전트 상태';
+        const what = e.type === 'file_change' ? `<code>${esc(e.relativePath)}</code> · ${esc(e.branch)}` : e.type === 'agent_run' ? `에이전트 시작 · ${esc(titleOf(titles, e) || '비공개 작업')}` : '에이전트 상태';
         return `<div class="row"><span class="tm">${hm(new Date(e.at))}</span><span>${esc(liveName(t, e.userId))} · ${what}</span></div>`;
       }).join('');
     const fb = a.feedback;
@@ -1066,7 +1075,7 @@
     }
     const me = L.me;
     const f = LIVE_FILTERS.find(x => x.id === LV.filter) || LIVE_FILTERS[0];
-    const items = liveItems(t).filter(f.test);
+    const items = liveItems(t).filter(f.test), titles = liveTitles(t);
     let html = '', lastDay = null, last = null;
     for (const it of items) {
       const dk = startOfDay(it.at).getTime();
@@ -1080,9 +1089,8 @@
       const e = it.e;
       const who = e ? `<b>${esc(liveName(t, e.userId))}</b>${e.userId === me ? ' (나)' : ''}` : '';
       if (it.kind === 'run') {
-        // 제목은 실행의 최신 상태에서(공유 설정을 읽기 전에 보낸 첫 이벤트는 제목이 비어 있을 수 있다)
-        const cur = t.runs.find(r => r.id === e.agentRunId);
-        const title = (cur && cur.taskTitle) || e.taskTitle;
+        // 제목은 실행의 지금 상태에서(첫 이벤트는 공유 설정을 읽기 전이라 비어 있을 수 있고, 나중에 공유를 끄면 감춘다)
+        const title = titleOf(titles, e);
         html += msgShell(it.at, `${who} 님이 ${toolName(e.tool)}를 시작했어요
           <div class="att" style="border-color:${liveColor(e.userId)}"><div class="t">${esc(title || '비공개 작업')}</div><div class="m">${esc(e.branch)}</div></div>`, cont);
       } else if (it.kind === 'end') {
@@ -1107,11 +1115,12 @@
     return `<div class="pane-head"><h1>활동 · ${esc(t.name)}</h1>${right}</div><div class="msgs" id="msgs" data-real-page="activity">${html}</div>`;
   }
   function liveTermLines(t) {
-    const me = liveSnap().me, lines = [];
+    const me = liveSnap().me, lines = [], titles = liveTitles(t), started = new Set();
     for (const f of t.feed) {
       const e = f.event, at = new Date(e.at), tm = `<span class="t">${hm(at)}</span>`;
+      if (e.type === 'agent_run' && e.status === 'running') { if (started.has(e.agentRunId)) continue; started.add(e.agentRunId); }
       const who = `<span style="color:${liveColor(e.userId)}">${esc(liveName(t, e.userId))}${e.userId === me ? '(나)' : ''}</span>`;
-      if (e.type === 'agent_run') lines.push({ at, h: e.status === 'running' ? `${tm} ${who} <span class="g">▶</span> ${toolShort(e.tool)} <span class="s">"${esc(e.taskTitle || '비공개 작업')}"</span> <span class="b">${esc(e.branch)}</span>` : `${tm} ${who} <span class="m">■ 작업 끝</span>` });
+      if (e.type === 'agent_run') lines.push({ at, h: e.status === 'running' ? `${tm} ${who} <span class="g">▶</span> ${toolShort(e.tool)} <span class="s">"${esc(titleOf(titles, e) || '비공개 작업')}"</span> <span class="b">${esc(e.branch)}</span>` : `${tm} ${who} <span class="m">■ 작업 끝</span>` });
       else if (e.type === 'agent_status') lines.push({ at, h: `${tm} ${who} <span class="${e.status === 'waiting' ? 'w' : 'm'}">${AGENT_ST[e.status] || ''}</span>` });
       else if (e.type === 'file_change') { const [label, shared] = catOf(e.category); lines.push({ at, h: `${tm} ${who} ${esc(e.relativePath)} <span class="${shared ? 'w' : 'm'}">${label}</span>` }); }
     }

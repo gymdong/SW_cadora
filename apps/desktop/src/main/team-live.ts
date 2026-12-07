@@ -466,6 +466,10 @@ export class TeamLive {
       return;
     }
     if (gen !== this.gen) return;
+    // 팀 목록을 읽는 REST 요청이 토큰을 갱신했을 수 있다. 만료된 토큰으로 연결하지 않게 다시 읽는다.
+    const fresh = await this.deps.auth.socketToken().catch(() => null);
+    if (gen !== this.gen) return;
+    if (fresh && fresh.session === tok.session) tok = fresh;
     this.me = this.deps.auth.userId;
     if (!this.me) {
       this.backoff(gen);

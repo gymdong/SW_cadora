@@ -107,6 +107,18 @@ const DeviceSchema = z.object({
   expiresIn: z.number().int().min(1).max(7200),
 });
 const TokensSchema = z.object({ accessToken: Str(8192), refreshToken: Str(8192) });
+
+/** access token(JWT)의 만료 시각(ms). 서명은 보지 않고 미리 갱신할지 정하는 데만 쓴다. 읽지 못하면 null. */
+export function jwtExpMs(token: string): number | null {
+  const part = token.split('.')[1];
+  if (!part || part.length > 4096) return null;
+  try {
+    const v = JSON.parse(Buffer.from(part, 'base64url').toString('utf8')) as { exp?: unknown };
+    return typeof v.exp === 'number' && Number.isFinite(v.exp) ? v.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
 const LoginDoneSchema = TokensSchema.extend({ user: UserSchema, needsSignup: z.boolean().optional() });
 const ErrorSchema = z.object({
   error: z.object({ code: z.string().max(100), message: z.string().max(500).optional(), details: z.record(z.string(), z.unknown()).optional() }),
@@ -323,7 +335,11 @@ export class AuthService {
     const base = this.deps.server().url;
     if (this.statusValue !== 'authenticated' || !base) return null;
     const session = this.sessionGen;
-    if (!this.access || (stale !== undefined && this.access === stale)) {
+    // 절전에서 깨어난 뒤처럼 이미 만료됐거나 곧 만료될 토큰이면 먼저 갱신한다. 연결 시 401은 웹소켓에서 4001이 아니라
+    // 그냥 끊김(1006)으로만 보여서, 만료된 토큰으로 다시 붙는 일을 되풀이하지 않게 한다.
+    const exp = this.access ? jwtExpMs(this.access) : null;
+    const expiring = exp !== null && exp - this.now() < 60_000;
+    if (!this.access || expiring || (stale !== undefined && this.access === stale)) {
       const r = await this.refresh().catch(() => 'invalid' as const);
       if (r !== 'ok') return null;
     }
