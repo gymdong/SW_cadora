@@ -507,6 +507,10 @@ const team = {
           throw new Error(`팀은 만들었지만 이 PC 폴더를 준비하지 못했어요(${errText(err)}) 사이드바의 팀 워크스페이스에서 다시 준비하세요.`, { cause: err });
         }
         await loadTeams();
+        if (state.teams.list?.some((x) => x.id === t.id)) {
+          state.teams.sel = t.id; // 팀 화면을 열면 새 팀이 골라져 있다
+          void loadTeamDetail(t.id);
+        }
         if (t.configVersion) await loadTeamConfig(t.id);
         void reportTeam(ws);
         return ws;

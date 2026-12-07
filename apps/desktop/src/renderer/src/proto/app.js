@@ -2550,6 +2550,7 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
     app.querySelectorAll('input[id]:not([data-norestore])').forEach(el => { if (el.type !== 'checkbox' && el.value) kept[el.id] = el.value; });
     const calEl = document.getElementById('calscroll');
     const calTop = calEl ? calEl.scrollTop : null;
+    const formTop = (document.querySelector('.modal .rform') || {}).scrollTop || 0;
 
     // 실제 모드가 기본이다. 시연(가짜 데이터) 화면은 계정 메뉴의 "시연 화면 보기"로만 연다.
     const realMode = !!R && !ui.simMode;
@@ -2571,6 +2572,8 @@ docker compose pull</pre><div class="btns"><button class="btn primary" data-act=
     ['msgs', 'termbody', 'htermbody'].forEach(id => { const el = document.getElementById(id); if (el) el.scrollTop = el.scrollHeight; });
     const cs = document.getElementById('calscroll');
     if (cs && calTop != null) cs.scrollTop = calTop;
+    const rf = document.querySelector('.modal .rform');
+    if (rf && formTop) rf.scrollTop = formTop;   // 팀 설정 편집기: 다시 그려도 보던 위치를 지킨다
     if (focusId) {
       const el = document.getElementById(focusId);
       if (el) {
