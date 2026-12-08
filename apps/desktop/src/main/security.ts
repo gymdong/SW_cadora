@@ -28,3 +28,9 @@ export function isAllowedAppNavigation(targetUrl: string, devServerUrl: string |
     return false;
   }
 }
+
+/** Only the registered application window's main frame may invoke privileged IPC. */
+export function isTrustedAppSender(sender: object, frame: object | null, frameUrl: string, appSender: object | null, mainFrame: object | null, appFileUrl: string, devServerUrl?: string): boolean {
+  if (!appSender || !frame || sender !== appSender || frame !== mainFrame) return false;
+  return devServerUrl ? isAllowedAppNavigation(frameUrl, devServerUrl) : frameUrl === appFileUrl;
+}

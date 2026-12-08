@@ -23,6 +23,7 @@
     "electron": "45.6.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "jsdom": "^31.0.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "rolldown": "^1.4.0",
