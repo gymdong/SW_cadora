@@ -12,7 +12,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p src/renderer/tsconfig.json --noEmit",
     "test": "vitest run",
     "dist": "electron-vite build && electron-builder --publish never",
-    "test:ipc": "install-electron && rolldown tests/ipc-smoke-preload.ts --format cjs --platform node --external electron --file out/ipc-smoke/preload.cjs && electron tests/ipc-smoke-main.cjs"
+    "test:ipc": "install-electron && rolldown tests/ipc-smoke-preload.ts --format cjs --platform node --external electron --file out/ipc-smoke/preload.cjs && electron tests/ipc-smoke-main.cjs",
+    "test:browser": "install-electron && electron-vite build && rolldown tests/browser-smoke-main.ts --format cjs --platform node --external electron --file out/browser-smoke/main.cjs && electron out/browser-smoke/main.cjs",
+    "test:workspace-browser-ipc": "install-electron && electron-vite build && rolldown tests/workspace-browser-ipc-smoke.ts --format cjs --platform node --external electron --file out/browser-smoke/ipc.cjs && electron out/browser-smoke/ipc.cjs"
   },
   "devDependencies": {
     "@cadora/core": "^0.0.0",
