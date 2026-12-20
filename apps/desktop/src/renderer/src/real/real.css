@@ -1,0 +1,274 @@
+/* 실제 기능 화면(데모 브랜치). 색·간격은 프로토타입 styles.css의 변수를 그대로 쓴다. */
+.real-term-overlay { position: fixed; z-index: 5; padding: 6px 4px 4px 10px; box-sizing: border-box; background: #14171b; border-radius: 0 0 12px 12px; }
+.real-term { width: 100%; height: 100%; }
+.real-term .xterm { height: 100%; }
+.real-term .xterm-viewport { scrollbar-width: thin; }
+
+.rtag { font-size: 12px; font-weight: 700; border-radius: 4px; padding: 1px 5px; margin-left: 6px; vertical-align: 1px; }
+.rtag.real { color: #0f766e; background: #e6f6f3; border: 1px solid #99e2d6; }
+.rtag.sim { color: #8b949e; border: 1px dashed rgba(230, 237, 243, .3); }
+.s-sec .rtag { margin-left: 4px; }
+
+.rnav { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line-2); background: #fbfbfc; }
+.rnav input { flex: 1; min-width: 0; height: 28px; border: 1px solid #dcdce2; border-radius: 7px; padding: 0 10px; font-size: 14px; outline: none; background: #fff; }
+.rnav input:focus { border-color: var(--accent); }
+.rnav .icon-btn { width: 28px; height: 28px; }
+.rpage { flex: 1; min-height: 280px; position: relative; background: #fff; }
+.rpage .blank { position: absolute; inset: 0; }
+.rpage .rerr { align-content: center; padding: 24px; }
+.rpage .rerr code { max-width: min(640px, 90%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-3); }
+.tb .x { margin-left: 4px; opacity: .45; border-radius: 4px; padding: 0 3px; }
+.tb .x:hover { opacity: 1; background: #eee; }
+.tb .ld { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: rpulse 1s infinite; }
+@keyframes rpulse { 50% { opacity: .3; } }
+
+.rterm { background: #14171b; border-radius: 12px; display: flex; flex-direction: column; min-height: 300px; overflow: hidden; }
+.rterm-h { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid #23282e; overflow-x: auto; }
+.rterm-h .tt { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 6px; border: 0; background: none; color: #8b949e; font-size: 13px; white-space: nowrap; }
+.rterm-h .tt.on { background: #23282e; color: #e6edf3; }
+.rterm-h .tt .dot { width: 7px; height: 7px; border-radius: 50%; background: #484f58; }
+.rterm-h .tt .dot.alive { background: #3fb950; }
+.rterm-h .tt .x { opacity: .5; }
+.rterm-h .tt .x:hover { opacity: 1; }
+.rterm-h .tbtn { height: 26px; border-radius: 6px; border: 1px solid #30363d; background: #1c2128; color: #c9d1d9; font-size: 13px; padding: 0 10px; white-space: nowrap; }
+.rterm-h .tbtn:hover { border-color: #2dd4bf; color: #fff; }
+.rterm-h .tbtn.claude { border-color: #6e5bd6; color: #d2c8ff; }
+.rterm-slot { flex: 1; min-height: 240px; }
+.rterm-empty { color: #8b949e; font-size: 14px; padding: 18px 14px; }
+
+.rrun { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 14px; }
+.rrun .st { font-size: 12px; font-weight: 700; border-radius: 99px; padding: 1px 8px; white-space: nowrap; }
+.st.working { background: #e6f6f3; color: #0f766e; }
+.st.waiting { background: #fff8ea; color: #a86a12; }
+.st.done { background: #eef2ff; color: #4f46e5; }
+.st.starting, .st.idle { background: #f1f3f5; color: #5e5d66; }
+.st.exited, .st.stopped { background: #f1f3f5; color: #95949c; }
+.rfile { display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 2px 0; }
+.rfile code { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rfile .cat { font-size: 12px; font-weight: 700; border-radius: 4px; padding: 0 5px; background: #f1f3f5; color: #5e5d66; white-space: nowrap; }
+.rfile .cat.shared { background: #fff8ea; color: #a86a12; }
+.rfile .src { font-size: 12px; color: var(--text-3); white-space: nowrap; }
+.renv { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.renv code { font-size: 12.5px; }
+.renv-add { display: flex; gap: 4px; margin-top: 4px; }
+.renv-add input { min-width: 0; flex: 1; height: 26px; border: 1px solid #dcdce2; border-radius: 6px; padding: 0 7px; font-size: 13px; }
+.rnote { font-size: 12.5px; color: var(--text-3); line-height: 1.5; }
+.rcard-scroll { overflow-y: auto; max-height: 520px; }
+.rfolder { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+.field-row { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
+.field-row input { flex: 1; height: 34px; border: 1px solid #ced4da; border-radius: 8px; padding: 0 10px; font-size: 15.5px; outline: none; }
+.field-row input:focus { border-color: var(--accent); }
+.seg { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.seg button { height: 30px; padding: 0 12px; border-radius: 99px; border: 1px solid #d8d8de; background: #fff; font-size: 14.5px; }
+.seg button.on { border-color: var(--accent); background: var(--accent-50); color: var(--accent-600); font-weight: 700; }
+.mlabel { font-size: 14px; font-weight: 700; color: var(--text-2); margin-top: 14px; }
+.merr { color: var(--red); font-size: 14px; margin-top: 8px; }
+.mrow { display: flex; justify-content: flex-end; gap: 6px; margin-top: 18px; }
+
+/* 로그인 코드 */
+.rcode { margin: 16px 0 12px; padding: 14px; border-radius: 10px; border: 1px solid #dfe3e8; background: #f6f8fa; text-align: center; font: 800 33px/1.2 Consolas, "Cascadia Mono", ui-monospace, monospace; letter-spacing: 4px; color: #1f2328; user-select: all; }
+.ld-dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--accent); animation: rpulse 1s infinite; vertical-align: 1px; }
+
+/* 로그인 · 회원가입 화면 */
+.auth-page { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 24px; overflow: auto; background: radial-gradient(1100px 560px at 15% -10%, #134e48 0%, #0d1117 60%); }
+.auth-card { width: min(440px, 100%); background: #fff; color: var(--text); border-radius: 16px; padding: 28px 30px 20px; box-shadow: 0 30px 80px rgba(0, 0, 0, .45); }
+.auth-card.wide { width: min(580px, 100%); }
+.auth-card.center { text-align: center; }
+.auth-brand { font-weight: 900; letter-spacing: .1em; font-size: 16.5px; color: var(--accent-600); }
+.auth-h { font-size: 23px; margin: 10px 0 2px; }
+.auth-lead { color: var(--text-2); font-size: 15px; margin-top: 8px; line-height: 1.6; }
+.auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin: 18px 0 16px; border-radius: 10px; background: #f1f3f5; }
+.auth-tabs button { height: 34px; border: 0; border-radius: 8px; background: none; font-size: 15.5px; font-weight: 700; color: var(--text-2); }
+.auth-tabs button.on { background: #fff; color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+.auth-step { font-size: 15.5px; line-height: 1.65; }
+.auth-steps { margin: 10px 0 0 20px; font-size: 14.5px; line-height: 1.85; color: var(--text-2); }
+.auth-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
+.btn.big { height: 40px; justify-content: center; font-size: 16px; }
+.auth-setup b { font-size: 16px; }
+.auth-setup p { margin: 6px 0; font-size: 14.5px; line-height: 1.6; color: var(--text-2); }
+.auth-setup ol { margin: 0 0 12px 20px; font-size: 14px; line-height: 1.75; color: var(--text-2); }
+.auth-foot { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 20px; padding-top: 12px; border-top: 1px solid #eee; }
+.linkish { border: 0; background: none; padding: 2px; font-size: 14px; color: var(--text-2); text-decoration: underline; }
+.auth-server { font-size: 12.5px; line-height: 1.5; text-align: center; color: var(--text-3); }
+.su-who { display: flex; align-items: center; gap: 12px; margin: 16px 0 4px; padding: 10px 12px; border-radius: 10px; background: #f6f8fa; }
+.su-who b { display: block; font-size: 16px; }
+.su-who div span { font-size: 13px; color: var(--text-3); }
+.su-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+.su-two div { padding: 10px 12px; border: 1px solid #e6e8eb; border-radius: 10px; font-size: 14px; line-height: 1.6; color: var(--text-2); }
+.su-two b { display: block; margin-bottom: 4px; font-size: 14.5px; color: var(--text); }
+.su-agree { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 15px; }
+.ravatar { overflow: hidden; background: #0d9488; }
+.ravatar img { width: 100%; height: 100%; object-fit: cover; }
+
+/* 실제 모드 화면 */
+.top-user { font-size: 14px; color: rgba(255, 255, 255, .8); }
+.rmenu { left: 84px; bottom: 18px; }
+.rmenu-who { display: flex; align-items: center; gap: 10px; padding: 6px 8px 10px; }
+.rmenu-who b { display: block; }
+.rmenu-who div span { font-size: 13px; color: var(--text-3); }
+.rwelcome { width: 100%; max-width: 780px; margin: 48px auto; padding: 0 28px; }
+.rwelcome h1 { font-size: 26.5px; }
+.rwelcome p { margin: 8px 0 18px; line-height: 1.6; color: var(--text-2); }
+.rwelcome-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 28px; }
+.rwelcome-steps div { padding: 14px; border: 1px solid #e6e8eb; border-radius: 12px; font-size: 14.5px; line-height: 1.6; color: var(--text-2); }
+.rwelcome-steps b { display: block; margin-bottom: 4px; color: var(--text); }
+.rempty p { margin: 6px 0; }
+.rempty-actions { display: flex; gap: 8px; margin: 18px 0 10px; }
+.rsim-banner { position: fixed; right: 16px; bottom: 16px; z-index: 40; display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; border-radius: 10px; background: #1f2328; color: #fff; font-size: 14.5px; box-shadow: 0 8px 24px rgba(0, 0, 0, .3); }
+
+/* 가독성: 한글은 단어 단위로 줄을 바꾼다(아주 긴 영문·경로만 중간에서 끊는다) */
+body { word-break: keep-all; overflow-wrap: anywhere; }
+.ravatar { font-size: 15px; color: #fff; }
+button.chip { border: 0; cursor: pointer; font: inherit; font-size: 14px; }
+button.chip:hover { background: #e9ecef; }
+.chips .chip { max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
+.real-term .xterm-viewport { overflow-x: hidden; }
+/* 실제 모드에서는 모든 것이 실제라 "실제" 표시를 숨긴다(시연 화면에서만 구분용으로 쓴다) */
+[data-real-shell] .rtag.real { display: none; }
+.me-label { max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: normal; }
+.top-user { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rmenu-who b { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.linkish:disabled { opacity: .45; cursor: not-allowed; }
+/* 터미널: 남는 아래쪽 몇 픽셀과 스크롤바가 검은 띠처럼 보이지 않게 배경을 맞추고 스크롤바를 얇게 한다 */
+.real-term .xterm-viewport { background-color: #14171b !important; scrollbar-width: thin; scrollbar-color: #3a4048 #14171b; }
+
+/* ───────── 크기 조절: 사이드바 · 웹페이지/터미널 · 터미널/옆 카드 경계를 끌어서 바꾼다(real/index.ts) ─────────
+   크기는 CSS 변수(--r-side-w · --r-bottom-h · --r-card-w)로 받는다. 변수가 없을 때의 기본값은 예전 화면과 같다. */
+[data-real-shell] .frame { position: relative; grid-template-columns: var(--r-side-w, 276px) minmax(0, 1fr); }
+[data-real-shell] .home.rhome { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(220px, 1fr) 12px var(--r-bottom-h, 330px); gap: 0; overflow: hidden; min-height: 0; }
+[data-real-shell] .rhome > .h-head, [data-real-shell] .rhome > .tabbar { margin-bottom: 12px; }
+[data-real-shell] .rhome > .browser { min-height: 0; }
+[data-real-shell] .rhome .rpage { min-height: 0; }
+[data-real-shell] .h-bottom.rbottom { position: relative; grid-template-columns: minmax(0, 1fr) 12px var(--r-card-w, 300px); gap: 0; min-height: 0; }
+[data-real-shell] .rbottom > .rterm { min-height: 0; }
+[data-real-shell] .rbottom .rterm-slot { min-height: 0; }
+[data-real-shell] .rbottom > .rcard-scroll { max-height: none; min-height: 0; }
+
+.rsplit { position: relative; z-index: 4; touch-action: none; outline: none; }
+.rsplit::before, .rsplit::after { content: ''; position: absolute; border-radius: 3px; pointer-events: none; }
+.rsplit::before { background: transparent; transition: background .12s; }
+.rsplit::after { background: #d3d6db; }
+.rsplit:hover::before, .rsplit:focus-visible::before { background: var(--accent); }
+.rsplit:hover::after, .rsplit:focus-visible::after { background: transparent; }
+.rsplit-side { position: absolute; top: 0; bottom: 0; left: calc(var(--r-side-w, 276px) - 4px); width: 8px; cursor: col-resize; }
+.rsplit-side::before { top: 0; bottom: 0; left: 3px; width: 2px; }
+.rsplit-side::after { display: none; }
+.rsplit-bottom { cursor: row-resize; }
+.rsplit-bottom::before { left: 0; right: 0; top: 5px; height: 2px; }
+.rsplit-bottom::after { left: calc(50% - 22px); width: 44px; top: 4px; height: 4px; }
+.rsplit-card { cursor: col-resize; }
+.rsplit-card::before { top: 0; bottom: 0; left: 5px; width: 2px; }
+.rsplit-card::after { top: calc(50% - 22px); height: 44px; left: 4px; width: 4px; }
+
+/* 끄는 동안: 글자 선택을 막고 커서를 고정한다. 웹 뷰는 숨기고(real/index.ts) 그 자리에 안내를 둔다. */
+body.rsplitting { user-select: none; }
+body.rsplit-rows, body.rsplit-rows * { cursor: row-resize !important; }
+body.rsplit-cols, body.rsplit-cols * { cursor: col-resize !important; }
+body.rsplitting [data-real-slot="page"]::before { content: '크기 조절 중 · 놓으면 웹페이지가 다시 보여요'; position: absolute; inset: 0; display: grid; place-items: center; font-size: 14px; color: var(--text-3); background: repeating-linear-gradient(135deg, #f8f9fa 0 12px, #f1f3f5 12px 24px); }
+
+@media (max-width: 1350px) {
+  [data-real-shell] .frame { grid-template-columns: var(--r-side-w, 224px) minmax(0, 1fr); }
+  .rsplit-side { left: calc(var(--r-side-w, 224px) - 4px); }
+  [data-real-shell] .h-bottom.rbottom { grid-template-columns: minmax(0, 1fr) 12px var(--r-card-w, 260px); }
+}
+@media (max-width: 820px) {
+  [data-real-shell] .frame { grid-template-columns: minmax(0, 1fr); }
+  .rsplit-side { display: none; }
+}
+
+/* ───────── 웹페이지 확대·축소 ───────── */
+.rzoom { display: inline-flex; align-items: center; height: 28px; border: 1px solid #dcdce2; border-radius: 7px; background: #fff; flex: none; }
+.rzoom .icon-btn { width: 26px; height: 26px; border-radius: 6px; font-size: 17px; line-height: 1; color: var(--text-2); }
+.rzoom .icon-btn:disabled, .rzoom-v:disabled { opacity: .45; cursor: not-allowed; }
+.rzoom-v { min-width: 48px; height: 26px; border: 0; background: none; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.rzoom-v:hover:not(:disabled) { color: var(--text); }
+.rnav .btn.sm { flex: none; }
+
+/* ───────── 웹페이지만 보기(F11): 브라우저가 창 전체를 쓴다. 웹 뷰가 HTML 위에 그려지므로 돌아가기 버튼은 위쪽 줄에 둔다 ───────── */
+.win.web-focus { grid-template-rows: minmax(0, 1fr); }
+.win.web-focus > .top, .win.web-focus .rail, .win.web-focus .side, .win.web-focus .rsplit-side { display: none; }
+.win.web-focus .body { grid-template-columns: minmax(0, 1fr); }
+[data-real-shell].web-focus .frame { grid-template-columns: minmax(0, 1fr); border-left: 0; }
+[data-real-shell] .home.rhome.focus { grid-template-rows: auto minmax(0, 1fr); padding: 8px 10px 10px; }
+[data-real-shell] .rhome.focus > .tabbar { margin-bottom: 6px; }
+/* 알림은 위쪽(탭 줄)에 띄운다. 아래쪽은 웹 뷰가 덮는다. */
+body.web-focus .toasts { top: 8px; bottom: auto; }
+
+/* 팀 화면 */
+.rsec { border: 1px solid #e6e8eb; border-radius: 12px; padding: 12px 16px; background: #fff; }
+.rsec h2 { font-size: 15.5px; font-weight: 800; margin-bottom: 6px; }
+.rsec h2 span { margin-left: 6px; font-size: 13px; font-weight: 600; color: var(--text-3); }
+.rmem, .rinv, .rlocal { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid #f1f3f5; font-size: 15px; }
+.rsec h2 + .rmem, .rsec h2 + .rinv, .rsec h2 + .rlocal { border-top: 0; }
+.rme { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 12px; font-weight: 700; color: var(--accent-600); background: var(--accent-50); }
+.rrole { padding: 1px 9px; border-radius: 99px; font-size: 12.5px; font-weight: 700; white-space: nowrap; background: #f1f3f5; color: var(--text-2); }
+.rrole.lead { background: #e6f6f3; color: #0f766e; }
+.rrole.view { background: #fff8ea; color: #a86a12; }
+.s-item .rrole-s { margin-left: auto; padding-left: 6px; font-size: 12px; color: var(--side-mute); white-space: nowrap; }
+.s-add:disabled { opacity: .45; cursor: not-allowed; }
+.rteam > .merr { margin-top: 0; }
+.rinvite { margin-top: 12px; padding: 12px 14px; border: 1px solid #e6e8eb; border-radius: 10px; background: #f6f8fa; }
+.rinvite b { display: block; font-size: 16.5px; }
+.rinvite span { font-size: 14px; color: var(--text-2); }
+.field-row input.rmono { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-size: 14px; }
+
+/* ───────── 팀 워크스페이스 · 팀 설정 · 캘린더 · 요금제 (0.6.0) ───────── */
+.tagk.team { background: var(--accent-50); color: var(--accent-600); }
+.wsq.rteamq { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .55); }
+.wsq.rpend { background: #94a3b8; }
+.rsetup .rchoices { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+.rchoice { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; background: #fff; }
+.rchoice > span { color: var(--text-2); font-size: 13px; line-height: 1.5; word-break: break-all; }
+.rchoice .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+.rcfg { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; align-items: baseline; }
+.rcfg .k { width: 96px; flex: none; color: var(--text-3); }
+.rcfg code, .rchoice code { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+.rpill { display: inline-block; padding: 2px 8px; margin: 0 4px 4px 0; border-radius: 999px; background: var(--accent-50); color: var(--accent-600); font-size: 12px; }
+.rmute { color: var(--text-3); font-size: 12px; }
+.rsync { font-size: 12px; padding: 2px 8px; border-radius: 999px; margin-right: 6px; white-space: nowrap; }
+.rsync.ok { background: #dcfce7; color: #166534; }
+.rsync.wait { background: var(--amber-50); color: #92400e; }
+.rbanner { display: flex; align-items: center; gap: 8px; justify-content: space-between; margin: 4px 0 8px; padding: 8px 10px; border-radius: 8px; background: var(--amber-50); color: #92400e; font-size: 13px; }
+.rsub { font-size: 12px; color: var(--text-3); margin: 10px 0 4px; display: flex; gap: 6px; align-items: baseline; }
+.rlinkrow { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; padding: 5px 6px; border-radius: 6px; font-size: 13px; color: var(--text); background: none; border: 0; cursor: pointer; }
+.rlinkrow:hover { background: var(--accent-50); }
+.rlinkrow code { font-family: var(--mono); font-size: 11px; color: var(--text-3); max-width: 45%; }
+.rsvc { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; }
+.rsvc.done .grow { color: var(--text-3); text-decoration: line-through; }
+.rchk { width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid var(--line-2); background: #fff; font-size: 12px; line-height: 1; color: #fff; cursor: pointer; flex: none; padding: 0; }
+.rsvc.done .rchk { background: var(--accent); border-color: var(--accent); }
+.racts { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.rcmd { font-family: var(--mono); font-size: 12px; background: #14171b; color: #d0d6de; padding: 10px 12px; border-radius: 8px; white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto; margin: 6px 0; }
+.rcmd.rrules { max-height: 320px; }
+.modal .rform { max-height: 58vh; overflow: auto; padding-right: 4px; }
+.modal textarea { width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12.5px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; resize: vertical; }
+.field-row input.rshort { flex: 0 0 110px; width: 110px; }
+.seg.rwrap { flex-wrap: wrap; }
+.rcal-grid { display: grid; grid-template-columns: repeat(7, 1fr); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 8px 0; }
+.rcal-dow { padding: 6px 8px; font-size: 12px; color: var(--text-3); background: #f8fafc; border-bottom: 1px solid var(--line); }
+.rcal-day { min-height: 84px; padding: 4px 6px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; cursor: pointer; overflow: hidden; min-width: 0; }
+.rcal-day:nth-child(7n) { border-right: 0; }
+.rcal-day:hover { background: #f8fafc; }
+.rcal-day.out { background: #fafafa; color: var(--text-3); }
+.rcal-day .n { font-size: 12px; align-self: flex-start; }
+.rcal-day.today .n { background: var(--accent); color: #fff; border-radius: 999px; padding: 0 6px; }
+.rcal-day .more { font-size: 11px; color: var(--text-3); }
+.rcal-ev { text-align: left; font-size: 11.5px; border: 0; border-left: 3px solid var(--c); background: color-mix(in srgb, var(--c) 12%, white); border-radius: 4px; padding: 1px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; color: var(--text); }
+.rcal-ev.deadline { font-weight: 600; }
+.rcal-ev.done { opacity: .5; text-decoration: line-through; }
+.rcal-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 4px; border: 0; border-bottom: 1px solid var(--line); background: none; text-align: left; font-size: 13px; cursor: pointer; color: var(--text); }
+.rcal-row i, .rcal-ws i, .rdot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; flex: none; }
+.rcal-ws { display: flex; align-items: center; gap: 8px; padding: 3px 18px; font-size: 13px; color: var(--side-text); }
+.rcal-ws span:last-child { color: var(--side-mute); font-size: 11px; }
+.rdday { font-size: 11.5px; font-weight: 700; color: var(--red); margin-left: 6px; white-space: nowrap; }
+.modal:has(.rplans) { width: min(980px, 94vw); max-width: none; }
+.rplans { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
+.rplan { position: relative; border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 6px; }
+.rplan.best { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-50); }
+.rplan .nm { font-size: 16px; }
+.rplan .pr { font-size: 26px; font-weight: 800; }
+.rplan .pr span { font-size: 13px; font-weight: 500; color: var(--text-3); margin-left: 2px; }
+.rplan .yr, .rplan .who { font-size: 12.5px; color: var(--text-2); }
+.rplan ul { margin: 6px 0 10px; padding-left: 18px; font-size: 13px; line-height: 1.6; flex: 1; }
+.rbest { position: absolute; top: -10px; right: 12px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.rplan-btn { margin-right: 8px; }

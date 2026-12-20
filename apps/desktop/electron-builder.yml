@@ -7,7 +7,44 @@ directories:
   output: ../../release
 files:
   - out/**
+# 플랫폼별 files(win·mac)에도 out/**를 다시 적는다. 위 목록은 따로 처리되고, 플랫폼별 목록에 제외 규칙(!…)만 있으면
+# electron-builder가 그 목록에 앱 폴더 전체(**/*)를 넣어서 소스·테스트까지 app.asar에 들어간다(0.4.3까지의 맥 앱).
+# 점검: Windows는 e2e/package-check.mjs, macOS는 e2e/asar-contents.mjs(demo-mac.yml).
 asar: true
+# node-pty·@parcel/watcher는 N-API 미리 빌드된 바이너리를 쓴다(스파이크 #20: Electron 45에서 그대로 동작). 소스 재빌드(컴파일러 필요)를 하지 않는다.
+npmRebuild: false
+# 네이티브 모듈은 asar 안에서 읽을 수 없어서 밖으로 푼다(node-pty의 conpty.dll·OpenConsole.exe 포함).
+asarUnpack:
+  - "**/node_modules/node-pty/**"
+  - "**/node_modules/@parcel/watcher/**"
+  - "**/node_modules/@parcel/watcher-*/**"
+# Claude Code hook이 실행하는 relay 스크립트(agents.ts가 resources/hook-relay.cjs로 찾는다).
+extraResources:
+  - from: resources/hook-relay.cjs
+    to: hook-relay.cjs
+  # Windows: Herdr 서버를 Cadora의 핸들 없이 띄우는 짧은 launcher(herdr.ts·terminals.ts runHidden)
+  - from: resources/herdr-launch.cjs
+    to: herdr-launch.cjs
+  # 에이전트 런타임 Herdr(Apache-2.0, LICENSE·고지 포함). scripts/fetch-herdr.mjs가 npm run dist 전에 내려받는다(버전·SHA-256 고정).
+  # Windows는 앱이 userData로 복사해서 실행한다(herdr.ts): 계속 도는 서버가 설치 폴더를 잡지 않게.
+  - from: resources/herdr/${os}-${arch}
+    to: herdr
+    filter:
+      - "**/*"
+      - "!.source"
+# Electron fuses: 설치판 실행 파일의 위험한 기능을 끈다(https://www.electronjs.org/docs/latest/tutorial/fuses).
+electronFuses:
+  # 켜 둔다: PC에 Node가 없으면 hook relay를 Cadora 실행 파일의 내장 Node로 돌린다(agents.ts hookCommand).
+  runAsNode: true
+  # 내장 브라우저의 쿠키(구글·LMS 로그인 세션)를 디스크에 암호화해 둔다(Windows DPAPI).
+  enableCookieEncryption: true
+  # NODE_OPTIONS(--require 등)로 앱 안에 코드를 끼워 넣지 못하게 한다.
+  enableNodeOptionsEnvironmentVariable: false
+  # --inspect 같은 Node 디버거 인자로 main 프로세스에 붙지 못하게 한다.
+  enableNodeCliInspectArguments: false
+  # app.asar가 바뀌면 실행하지 않고, asar 밖의 앱 코드는 읽지 않는다.
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
 # 게시(publish) 설정을 끈다. 업데이트 정보 파일(latest.yml)도 만들지 않는다.
 # 이 줄이 없으면 CD의 GH_TOKEN을 보고 GitHub 게시로 자동 판단하는데, 모노레포라 apps/desktop에서
 # 저장소를 찾지 못해 빌드가 실패한다(electron-builder 26.18: "Cannot read properties of null (reading 'channel')").
@@ -17,11 +54,41 @@ win:
   target:
     - target: nsis
       arch: [x64]
-  artifactName: ${productName}-Setup-${version}.${ext}
+  # 데모 브랜치 빌드라는 걸 파일 이름에 드러낸다.
+  artifactName: ${productName}-Demo-Setup-${version}.${ext}
+  # x64 앱이 쓰지 않는 node-pty 파일은 넣지 않는다: 다른 플랫폼용 미리 빌드된 파일, 디버그 기호(.pdb),
+  # 빌드용 conpty 원본(third_party). 실행에는 prebuilds/win32-x64의 .node와 conpty/(conpty.dll·OpenConsole.exe)만 쓴다.
+  # 넣으면 설치 크기만 약 25MB 커진다.
+  files:
+    - out/**
+    - "!**/node_modules/node-pty/prebuilds/win32-arm64/**"
+    - "!**/node_modules/node-pty/prebuilds/darwin-*/**"
+    - "!**/node_modules/node-pty/prebuilds/linux-*/**"
+    - "!**/node_modules/node-pty/prebuilds/**/*.pdb"
+    - "!**/node_modules/node-pty/third_party/**"
 nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
+mac:
+  # zip만 만든다(dmg를 만드는 hdiutil은 CI에서 자주 실패한다). 아키텍처는 빌드할 때 --arm64·--x64로 고른다.
+  target:
+    - target: zip
+  # 데모 브랜치 빌드라는 걸 파일 이름에 드러내고, 두 아키텍처 파일이 겹치지 않게 한다.
+  artifactName: ${productName}-Demo-${version}-mac-${arch}.${ext}
+  category: public.app-category.developer-tools
+  # Apple Developer ID가 없어 ad-hoc 서명만 한다(Apple Silicon은 서명 없는 앱을 실행하지 않는다).
+  # 공증(notarization)을 받지 않아서 처음 실행할 때 Gatekeeper가 막는다. 여는 방법은 설치 안내에 적는다.
+  # ad-hoc 서명은 hardened runtime과 함께 쓰면 실행되지 않을 수 있어 끈다(electron-builder 26 문서).
+  identity: "-"
+  hardenedRuntime: false
+  # Windows용 node-pty 파일(conpty·winpty의 exe·dll)은 맥 앱에 넣지 않는다.
+  files:
+    - out/**
+    - "!**/node_modules/node-pty/prebuilds/win32-*/**"
+    - "!**/node_modules/node-pty/prebuilds/linux-*/**"
+    - "!**/node_modules/node-pty/third_party/**"
+    - "!**/node_modules/node-pty/deps/**"
 linux:
   # 기본값은 패키지 이름(@cadora/desktop)이라 실행 파일이 '@cadoradesktop'이 된다
   executableName: cadora

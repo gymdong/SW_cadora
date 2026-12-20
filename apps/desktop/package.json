@@ -1,7 +1,7 @@
 {
   "name": "@cadora/desktop",
   "productName": "Cadora",
-  "version": "0.1.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Cadora 데스크톱 앱",
   "author": "Cadora Team",
@@ -11,7 +11,8 @@
     "build": "electron-vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p src/renderer/tsconfig.json --noEmit",
     "test": "vitest run",
-    "dist": "electron-vite build && electron-builder --publish never",
+    "fetch-herdr": "node scripts/fetch-herdr.mjs",
+    "dist": "node scripts/fetch-herdr.mjs && electron-vite build && electron-builder --publish never",
     "test:ipc": "install-electron && rolldown tests/ipc-smoke-preload.ts --format cjs --platform node --external electron --file out/ipc-smoke/preload.cjs && electron tests/ipc-smoke-main.cjs"
   },
   "devDependencies": {
@@ -20,6 +21,8 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "electron": "45.7.0",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
@@ -27,6 +30,11 @@
     "react-dom": "^19.3.1",
     "rolldown": "^1.5.0",
     "undici": "^7.30.2",
-    "vite": "^8.4.2"
+    "vite": "^8.4.2",
+    "zod": "4.6.7"
+  },
+  "dependencies": {
+    "@parcel/watcher": "2.6.0",
+    "node-pty": "1.2.0-beta.19"
   }
 }

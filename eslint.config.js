@@ -21,18 +21,33 @@ function forbidNodeAndElectron(message) {
 
 export default defineConfig(
   // apps/server는 Java(Spring Boot) 서버라 ESLint 대상이 아니다 (ARCHITECTURE §4).
-  globalIgnores(['**/node_modules/', '**/dist/', '**/out/', 'release/', 'coverage/', 'prototype/', 'apps/server/']),
+  // apps/desktop/src/renderer/src/proto/는 데모 브랜치에서 prototype/을 복사해 고친 화면이라 원본처럼 제외한다.
+  globalIgnores(['**/node_modules/', '**/dist/', '**/out/', 'release/', 'coverage/', 'prototype/', 'apps/server/', 'apps/desktop/src/renderer/src/proto/']),
 
   js.configs.recommended,
   tseslint.configs.recommended,
 
   // 설정 파일과 Node에서 도는 코드(데스크톱 main·preload)
   {
-    files: ['*.{js,ts}', 'apps/*/*.config.ts', 'apps/desktop/src/{main,preload}/**/*.ts', 'apps/desktop/tests/**/*.{ts,cjs}'],
+    files: ['*.{js,ts}', 'apps/*/*.config.ts', 'apps/desktop/src/{main,preload}/**/*.ts', 'apps/desktop/tests/**/*.{ts,cjs}', 'apps/desktop/resources/**/*.cjs'],
     languageOptions: { globals: globals.node },
   },
   {
     files: ['apps/desktop/tests/**/*.cjs'],
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
+  },
+
+  // 데모 E2E 스크립트: Windows Node에서 앱을 띄워 CDP로 조작한다
+  {
+    files: ['apps/desktop/e2e/**/*.mjs', 'apps/desktop/scripts/**/*.mjs'],
+    languageOptions: { globals: globals.node },
+    rules: { 'no-empty': ['error', { allowEmptyCatch: true }] },
+  },
+
+  // Claude Code hook이 plain node로 실행하는 CommonJS 스크립트(번들하지 않는다)
+  {
+    files: ['apps/desktop/resources/**/*.cjs'],
+    languageOptions: { sourceType: 'commonjs' },
     rules: { '@typescript-eslint/no-require-imports': 'off' },
   },
 
