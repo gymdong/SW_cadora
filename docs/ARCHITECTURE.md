@@ -74,7 +74,7 @@
 
 ## 4. 저장소 구성 (npm workspaces 모노레포)
 
-README의 규약대로 npm과 Node 22를 쓰고, 루트 스크립트 `lint`·`typecheck`·`test`·`build`·`dist`를 맞춘다. **루트에 `package.json`이 생기는 첫 PR부터 Windows CI가 돌기 시작하므로**, 그 PR에서 다섯 스크립트가 모두 통과하는 상태로 올린다.
+CONTRIBUTING.md의 규약대로 npm과 Node 22를 쓰고, 루트 스크립트 `lint`·`typecheck`·`test`·`build`·`dist`를 맞춘다. **루트에 `package.json`이 생기는 첫 PR부터 Windows CI가 돌기 시작하므로**, 그 PR에서 다섯 스크립트가 모두 통과하는 상태로 올린다.
 
 ```
 SW_cadora/
@@ -190,7 +190,7 @@ Herdr를 쓰더라도 **파일·Git 감시와 Claude Code hooks는 Cadora가 직
 
 ### 7.2 1~3주차 — 첫 PR 묶음
 
-README의 브랜치 규칙(`feat/*` → `dev`, Conventional Commits PR 제목)과 이슈 템플릿의 FR 번호를 따른다.
+CONTRIBUTING.md의 브랜치 규칙(`feat/*` → `dev`, Conventional Commits PR 제목)과 이슈 템플릿의 FR 번호를 따른다.
 
 | 순서 | PR 제목 예시 | 내용 | 끝났다는 기준 |
 |---|---|---|---|

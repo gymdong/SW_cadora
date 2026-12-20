@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 200 200" role="img" aria-label="Cadora">
+  <g transform="translate(100 100) scale(1.12) translate(-100 -100)">
+    <path d="M100 52V26M148.5 72L164.1 63M148 100H174M148.5 128L164.1 137M128 148.5L137 164.1M100 148V174M72 148.5L63 164.1M51.5 128L35.9 137M52 100H26M51.5 72L35.9 63M72 51.5L63 35.9" stroke="#2850C8" stroke-width="14" stroke-linecap="round" fill="none"/>
+    <circle cx="131.5" cy="45.4" r="17" fill="#2850C8"/>
+    <circle cx="131.5" cy="45.4" r="11" fill="#C8F542"/>
+  </g>
+</svg>
