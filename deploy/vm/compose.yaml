@@ -52,6 +52,11 @@ services:
       # 로그인을 허용할 GitHub 숫자 ID(쉼표 구분). 비어 있으면 누구나 로그인한다. 로그인을 켤 때 함께 채운다.
       # 기기 코드 발급은 요청자별 10분에 20번, 전체 10분에 120번까지다(넘으면 429 rate_limited).
       CADORA_AUTH_ALLOWED_GITHUB_IDS: ${CADORA_AUTH_ALLOWED_GITHUB_IDS:-}
+      # 팀 실시간 동기화(#50, 실험 기능). 웹소켓 /v1/ws·스냅샷, 접속 상태, 알림. 끄려면 .env에 해당 값을 false로 두고 up -d.
+      CADORA_SYNC_EXPERIMENTAL_SOCKET: ${CADORA_SYNC_EXPERIMENTAL_SOCKET:-true}
+      CADORA_SYNC_EXPERIMENTAL_PRESENCE: ${CADORA_SYNC_EXPERIMENTAL_PRESENCE:-true}
+      CADORA_SYNC_EXPERIMENTAL_SNAPSHOT_PROVIDER: ${CADORA_SYNC_EXPERIMENTAL_SNAPSHOT_PROVIDER:-true}
+      CADORA_SYNC_EXPERIMENTAL_ALERTS: ${CADORA_SYNC_EXPERIMENTAL_ALERTS:-true}
     # 메모리 상한. JVM은 이 안에서 힙을 잡고, 메모리가 바닥나면 종료돼 restart 정책으로 다시 뜬다(Dockerfile).
     mem_limit: 1g
     depends_on:
