@@ -1,9 +1,10 @@
-# 데모 브랜치(demo/*)의 macOS 앱을 빌드하고 실제로 띄워 점검한다. 결과 zip은 이 실행의 아티팩트로 남긴다.
+# 데모 브랜치(demo/*) push 또는 수동 실행(dev 등)으로 macOS 앱을 빌드하고 실제로 띄워 점검한다. 결과 zip은 이 실행의 아티팩트로 남긴다.
 # GitHub Release 업로드는 사람이 확인한 뒤 따로 한다(이 workflow는 저장소에 쓰지 않는다).
 # 서명: Apple Developer ID가 없어 ad-hoc 서명만 한다(electron-builder.yml mac.identity). 공증은 하지 않는다.
 name: Demo mac build
 
 on:
+  workflow_dispatch:
   push:
     branches: ['demo/**']
     paths:
