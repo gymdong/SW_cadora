@@ -3,6 +3,9 @@
 # 경로는 이 파일(apps/desktop) 기준이라 ../../release다.
 appId: io.github.gymdong.cadora
 productName: Cadora
+protocols:
+  - name: Cadora invite
+    schemes: [cadora]
 directories:
   output: ../../release
 files:

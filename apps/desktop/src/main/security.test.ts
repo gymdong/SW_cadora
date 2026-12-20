@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isAllowedAppNavigation, isExternalHttpUrl } from './security';
+import { isAllowedAppNavigation, isExternalHttpUrl, isTrustedAppSender } from './security';
 
 describe('isExternalHttpUrl', () => {
   it.each(['https://github.com/gymdong/SW_cadora', 'http://localhost:3000/', 'HTTPS://EXAMPLE.COM'])(
@@ -37,5 +37,19 @@ describe('isAllowedAppNavigation', () => {
   it('blocks every navigation in packaged builds, including file URLs', () => {
     expect(isAllowedAppNavigation('file:///C:/Users/me/evil.html', undefined)).toBe(false);
     expect(isAllowedAppNavigation('http://localhost:5173/', undefined)).toBe(false);
+  });
+});
+
+describe('privileged IPC sender', () => {
+  it('accepts only the registered main frame at the app URL', () => {
+    const sender = {}; const frame = {};
+    const appUrl = 'file:///app/index.html';
+    expect(isTrustedAppSender(sender, frame, appUrl, sender, frame, appUrl)).toBe(true);
+    expect(isTrustedAppSender({}, frame, appUrl, sender, frame, appUrl)).toBe(false);
+    expect(isTrustedAppSender(sender, {}, appUrl, sender, frame, appUrl)).toBe(false);
+    expect(isTrustedAppSender(sender, null, appUrl, sender, frame, appUrl)).toBe(false);
+    expect(isTrustedAppSender(sender, frame, 'file:///other.html', sender, frame, appUrl)).toBe(false);
+    expect(isTrustedAppSender(sender, frame, 'http://localhost:5173/page', sender, frame, appUrl, 'http://localhost:5173')).toBe(true);
+    expect(isTrustedAppSender(sender, frame, 'http://localhost:5174/page', sender, frame, appUrl, 'http://localhost:5173')).toBe(false);
   });
 });
