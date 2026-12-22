@@ -312,4 +312,138 @@
     },
     "expected": []
   }
+,
+  {
+    "name": "db change alerts active recipient among teammates",
+    "input": {
+      "viewerId": "b",
+      "baseBranch": "main",
+      "runs": [
+        {
+          "id": "ra",
+          "userId": "a",
+          "active": true,
+          "title": null
+        },
+        {
+          "id": "rb",
+          "userId": "b",
+          "active": true,
+          "title": null
+        },
+        {
+          "id": "rc",
+          "userId": "c",
+          "active": false,
+          "title": null
+        }
+      ],
+      "files": [
+        {
+          "id": "e1",
+          "userId": "a",
+          "runId": null,
+          "relativePath": "prisma/schema.prisma",
+          "category": "db-schema",
+          "branch": "feature/a"
+        }
+      ]
+    },
+    "expected": [
+      {
+        "key": "db|a|prisma/schema.prisma",
+        "type": "db",
+        "evidence": [
+          "e1"
+        ],
+        "actions": [
+          "notify",
+          "evidence",
+          "dismiss"
+        ],
+        "severity": "high",
+        "fromUserId": "a",
+        "file": "prisma/schema.prisma",
+        "branch": "feature/a",
+        "title": "DB 스키마 충돌 가능",
+        "rule": "공유 자원(DB 스키마) 파일이 다른 팀원 브랜치에서 변경됨 + 내 에이전트 실행 중"
+      }
+    ]
+  },
+  {
+    "name": "db change does not alert inactive recipient while another is active",
+    "input": {
+      "viewerId": "c",
+      "baseBranch": "main",
+      "runs": [
+        {
+          "id": "ra",
+          "userId": "a",
+          "active": true,
+          "title": null
+        },
+        {
+          "id": "rb",
+          "userId": "b",
+          "active": true,
+          "title": null
+        },
+        {
+          "id": "rc",
+          "userId": "c",
+          "active": false,
+          "title": null
+        }
+      ],
+      "files": [
+        {
+          "id": "e1",
+          "userId": "a",
+          "runId": null,
+          "relativePath": "prisma/schema.prisma",
+          "category": "db-schema",
+          "branch": "feature/a"
+        }
+      ]
+    },
+    "expected": []
+  },
+  {
+    "name": "db author is excluded even when active",
+    "input": {
+      "viewerId": "a",
+      "baseBranch": "main",
+      "runs": [
+        {
+          "id": "ra",
+          "userId": "a",
+          "active": true,
+          "title": null
+        },
+        {
+          "id": "rb",
+          "userId": "b",
+          "active": true,
+          "title": null
+        },
+        {
+          "id": "rc",
+          "userId": "c",
+          "active": false,
+          "title": null
+        }
+      ],
+      "files": [
+        {
+          "id": "e1",
+          "userId": "a",
+          "runId": null,
+          "relativePath": "prisma/schema.prisma",
+          "category": "db-schema",
+          "branch": "feature/a"
+        }
+      ]
+    },
+    "expected": []
+  }
 ]
